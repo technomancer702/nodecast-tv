@@ -559,7 +559,7 @@ class SettingsPage {
 
     async show() {
         // Show users tab for admin
-        if (this.app.currentUser && this.app.currentUser.role === 'admin') {
+        if (this.app.currentUser && this.app.currentUser.role === 'admin' && !this.app.currentUser.singleUser) {
             const usersTab = document.getElementById('users-tab');
             if (usersTab) {
                 usersTab.style.display = 'block';

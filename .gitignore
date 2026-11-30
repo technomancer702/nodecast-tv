@@ -10,3 +10,6 @@ dist/
 release/
 .vscode
 transcode-cache/
+
+# Local deploy target (host details stay off GitHub)
+deploy/deploy.env

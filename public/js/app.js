@@ -190,8 +190,8 @@ class App {
                 }
             }
 
-            // Add logout button to navbar
-            this.addLogoutButton();
+            // Add logout button to navbar (not in single-user mode)
+            if (!this.currentUser.singleUser) this.addLogoutButton();
             return true;
 
         } catch (err) {

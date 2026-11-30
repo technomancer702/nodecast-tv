@@ -35,6 +35,9 @@ app.use(session({
 app.use(passport.initialize());
 app.use(passport.session());
 
+// Fork: single-user mode (no login). Registered before static files and /api/auth.
+require('./singleUser').install(app);
+
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // FFMPEG Configuration (optional - for transcoding support)
