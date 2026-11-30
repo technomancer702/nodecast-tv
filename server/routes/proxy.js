@@ -121,12 +121,27 @@ router.get('/xtream/:sourceId/live_categories', async (req, res) => {
     }
 });
 
+// Fork: ?fields=lite payload (no per-row JSON parse of the full data blob)
+function getLiteLiveStreams(sourceId, categoryId, includeHidden) {
+    let query = `SELECT item_id, name, stream_icon, category_id,
+        COALESCE(json_extract(data, '$.epg_channel_id'), json_extract(data, '$.tvgId')) AS epg
+        FROM playlist_items WHERE source_id = ? AND type = 'live'`;
+    const params = [sourceId];
+    if (!includeHidden) query += ' AND is_hidden = 0';
+    if (categoryId) { query += ' AND category_id = ?'; params.push(categoryId); }
+    return getDb().prepare(query).all(...params).map(r => ({
+        stream_id: r.item_id, name: r.name, stream_icon: r.stream_icon,
+        epg_channel_id: r.epg || null, category_id: r.category_id
+    }));
+}
+
 // Live Streams
 router.get('/xtream/:sourceId/live_streams', async (req, res) => {
     try {
         const sourceId = parseInt(req.params.sourceId);
         const categoryId = req.query.category_id;
         const includeHidden = req.query.includeHidden === 'true';
+        if (req.query.fields === 'lite') return res.json(getLiteLiveStreams(sourceId, categoryId, includeHidden));
         const streams = getStreamsFromDb(sourceId, 'live', categoryId, includeHidden);
         res.json(streams);
     } catch (err) {

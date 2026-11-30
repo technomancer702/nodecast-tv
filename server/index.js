@@ -202,6 +202,12 @@ app.use('/api', (req, res, next) => {
 });
 const mediaLimit = requestLimit(60);
 app.use(['/api/remux', '/api/probe', '/api/subtitle'], mediaLimit);
+// Fork: gzip JSON-only routes (never stream/remux/transcode)
+const compression = require('compression');
+app.use(['/api/proxy/xtream', '/api/sections'], compression({
+    filter: (req, res) => !/\/stream\//.test(req.path) && compression.filter(req, res)
+}));
+app.use('/api/sections', require('./routes/sections'));
 app.use('/api/sources', require('./routes/sources'));
 app.use('/api/proxy', require('./routes/proxy'));
 app.use('/api/channels', require('./routes/channels'));

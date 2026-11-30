@@ -94,7 +94,7 @@ class ChannelList {
         this.saveCollapsedState();
 
         // Expand all and render channels for empty containers
-        this.container.querySelectorAll('.group-header.collapsed').forEach(h => {
+        this.container.querySelectorAll('.group-header.collapsed:not(.other-header)').forEach(h => {
             h.classList.remove('collapsed');
             const groupName = h.dataset.group;
             const groupEl = h.closest('.channel-group');
@@ -115,7 +115,7 @@ class ChannelList {
      * Collapse all groups
      */
     collapseAll() {
-        this.container.querySelectorAll('.group-header').forEach(h => {
+        this.container.querySelectorAll('.group-header:not(.other-header)').forEach(h => {
             const groupName = h.dataset.group;
             this.collapsedGroups.add(groupName);
             h.classList.add('collapsed');
@@ -133,7 +133,7 @@ class ChannelList {
      * Toggle between expand/collapse all
      */
     toggleAllGroups() {
-        const allHeaders = this.container.querySelectorAll('.group-header');
+        const allHeaders = this.container.querySelectorAll('.group-header:not(.other-header)');
         const allCollapsed = [...allHeaders].every(h => h.classList.contains('collapsed'));
 
         if (allCollapsed) {
@@ -331,6 +331,15 @@ class ChannelList {
             groupedChannels['Favorites'] = favoritedChannels;
         }
 
+        // Fork: sections model (Favorites -> sections -> Other). Falls back to legacy ordering below.
+        const sectionModel = window.Sections ? Sections.buildSidebarModel({
+            channels: this.channels, groupedChannels, favorites: groupedChannels['Favorites'] || [],
+            sections: Sections.state.sections, searchTerm, otherExpanded: Sections.otherExpanded(),
+            expandedFolders: Sections.expandedFolders(),
+            isVisible: ch => showHidden || !this.isHidden('channel', ch.sourceId, ch.streamId || ch.id)
+        }) : null;
+        this.sectionModel = sectionModel;
+
         // 4. Sort Groups and filter to only those with visible channels
         const allGroups = Object.keys(groupedChannels).sort((a, b) => {
             if (a === 'Favorites') return -1;
@@ -339,7 +348,7 @@ class ChannelList {
         });
 
         // Pre-filter to only include groups with visible channels (so hidden groups don't consume batch slots)
-        this.sortedGroups = allGroups.filter(groupName => {
+        this.sortedGroups = sectionModel ? sectionModel.keys : allGroups.filter(groupName => {
             if (groupName === 'Favorites') return true;
             const channels = groupedChannels[groupName];
             // Check if any channel in this group is visible
@@ -350,7 +359,7 @@ class ChannelList {
             });
         });
 
-        this.groupedChannels = groupedChannels;
+        this.groupedChannels = sectionModel ? sectionModel.groupedChannels : groupedChannels;
         this.showHidden = showHidden;
 
         // Collapse all groups by default on first load (for large playlists)
@@ -363,6 +372,14 @@ class ChannelList {
             });
             this._hasCollapsedState = true;
             this.saveCollapsedState();
+        }
+
+        if (sectionModel) {
+            const seen = Sections.seenIds();
+            if (Sections.applyDefaultCollapse(sectionModel, this.collapsedGroups, seen)) {
+                Sections.saveSeenIds(seen);
+                this.saveCollapsedState();
+            }
         }
 
         // Build rendered channel list for navigation (matches visual order)
@@ -406,6 +423,7 @@ class ChannelList {
         this.listContainer = document.createElement('div');
         this.listContainer.className = 'channel-list-content';
         this.container.appendChild(this.listContainer);
+        if (sectionModel?.showHint) this.listContainer.insertAdjacentHTML('afterbegin', Sections.hintHtml());
 
         // Add loader element at bottom
         this.loader = document.createElement('div');
@@ -447,9 +465,12 @@ class ChannelList {
 
         for (const groupName of groupsToRender) {
             const channels = this.groupedChannels[groupName];
+            const secMeta = this.sectionModel?.meta[groupName];
+            if (secMeta?.kind === 'other' || secMeta?.kind === 'folder') { html += Sections.otherHeaderHtml(secMeta, Icons.chevronDown); continue; }
             if (channels.length === 0) continue;
 
             const isFavoritesGroup = groupName === 'Favorites';
+            const extras = window.Sections ? Sections.headerExtras(groupName, secMeta) : { cls: '', attrs: '', label: groupName };
 
             // Pre-filter visible channels for this group
             const visibleChannels = channels.filter(channel => {
@@ -464,15 +485,15 @@ class ChannelList {
 
             // Default new groups to collapsed (except Favorites)
             // This handles groups loaded via scroll that weren't in the initial collapse
-            if (!isFavoritesGroup && !this.collapsedGroups.has(groupName) && !this._userExpandedGroups?.has(groupName)) {
+            if (!isFavoritesGroup && secMeta?.kind !== 'section' && !this.collapsedGroups.has(groupName) && !this._userExpandedGroups?.has(groupName)) {
                 this.collapsedGroups.add(groupName);
             }
 
             html += `
         <div class="channel-group">
-          <div class="group-header ${this.collapsedGroups.has(groupName) ? 'collapsed' : ''} ${isFavoritesGroup ? 'favorites-group' : ''}" data-group="${groupName}">
+          <div class="group-header ${this.collapsedGroups.has(groupName) ? 'collapsed' : ''} ${isFavoritesGroup ? 'favorites-group' : ''} ${extras.cls}" data-group="${groupName}" ${extras.attrs}>
             <span class="group-toggle">${Icons.chevronDown}</span>
-            <span class="group-name">${groupName}</span>
+            <span class="group-name">${extras.label}</span>
             <span class="group-count">${visibleChannels.length}</span>
           </div>
           <div class="group-channels">
@@ -512,7 +533,7 @@ class ChannelList {
             <img class="channel-logo" src="${this.getProxiedImageUrl(channel.tvgLogo)}" 
                  alt="" onerror="this.onerror=null;this.src='/img/placeholder.png'">
             <div class="channel-info">
-              <div class="channel-name">${this.escapeHtml(channel.name)}</div>
+              <div class="channel-name" title="${this.escapeHtml(channel.name)}">${this.escapeHtml(window.Sections ? Sections.displayName(channel.name) : channel.name)}</div>
               <div class="channel-program">${this.escapeHtml(this.getProgramInfo(channel) || '')}</div>
             </div>
             <button class="favorite-btn ${isFavorite ? 'active' : ''}" title="${isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}">
@@ -547,6 +568,7 @@ class ChannelList {
         const header = groupEl.querySelector('.group-header');
         if (header) {
             header.addEventListener('click', () => {
+                if (window.Sections?.handleHeaderClick(header, this)) return;
                 const groupName = header.dataset.group;
                 const isCollapsed = header.classList.contains('collapsed');
 
@@ -568,7 +590,7 @@ class ChannelList {
         groupEl.querySelectorAll('.channel-item').forEach(item => {
             item.addEventListener('click', (e) => {
                 if (e.target.closest('.favorite-btn')) return;
-                this.selectChannel(item.dataset);
+                this.selectChannel(item.dataset, { fromClick: true });
             });
             item.addEventListener('contextmenu', (e) => this.showContextMenu(e, 'channel', item.dataset));
 
@@ -625,7 +647,7 @@ class ChannelList {
             <img class="channel-logo" src="${this.getProxiedImageUrl(channel.tvgLogo)}" 
                  alt="" onerror="this.onerror=null;this.src='/img/placeholder.png'">
             <div class="channel-info">
-              <div class="channel-name">${this.escapeHtml(channel.name)}</div>
+              <div class="channel-name" title="${this.escapeHtml(channel.name)}">${this.escapeHtml(window.Sections ? Sections.displayName(channel.name) : channel.name)}</div>
               <div class="channel-program">${this.escapeHtml(this.getProgramInfo(channel) || '')}</div>
             </div>
             <button class="favorite-btn ${isFavorite ? 'active' : ''}" title="${isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}">
@@ -641,7 +663,7 @@ class ChannelList {
         container.querySelectorAll('.channel-item').forEach(item => {
             item.addEventListener('click', (e) => {
                 if (e.target.closest('.favorite-btn')) return;
-                this.selectChannel(item.dataset);
+                this.selectChannel(item.dataset, { fromClick: true });
             });
             item.addEventListener('contextmenu', (e) => this.showContextMenu(e, 'channel', item.dataset));
 
@@ -727,7 +749,8 @@ class ChannelList {
             // Load hidden items and favorites
             await Promise.all([
                 this.loadHiddenItems(),
-                this.loadFavorites()
+                this.loadFavorites(),
+                window.Sections ? Sections.refresh() : null
             ]);
 
             this.render();
@@ -763,7 +786,8 @@ class ChannelList {
 
             await Promise.all([
                 this.loadHiddenItems(),
-                this.loadFavorites()
+                this.loadFavorites(),
+                window.Sections ? Sections.refresh() : null
             ]);
             this.render();
         } catch (err) {
@@ -781,7 +805,9 @@ class ChannelList {
         }
 
         const categories = await API.proxy.xtream.liveCategories(sourceId);
-        const streams = await API.proxy.xtream.liveStreams(sourceId);
+        // Lite payload: the loader below only reads stream_id, name, stream_icon, epg_channel_id, category_id
+        const streams = await API.proxy.xtream.liveStreams(sourceId, null, { fields: 'lite' });
+        const categoryNames = new Map(categories.map(c => [String(c.category_id), c.category_name]));
 
         // Map categories to groups
         const categoryGroups = categories.map(cat => ({
@@ -802,7 +828,7 @@ class ChannelList {
             tvgLogo: stream.stream_icon,
             groupId: `xtream_${sourceId}_${stream.category_id}`,
             // Use string comparison to handle type mismatches (number vs string category_id)
-            groupTitle: categories.find(c => String(c.category_id) === String(stream.category_id))?.category_name || 'Uncategorized',
+            groupTitle: categoryNames.get(String(stream.category_id)) || 'Uncategorized',
             sourceId,
             sourceType: 'xtream'
         }));
@@ -824,7 +850,8 @@ class ChannelList {
 
         // Use Xtream API endpoints - backend now supports M3U sources too
         const categories = await API.proxy.xtream.liveCategories(sourceId);
-        const streams = await API.proxy.xtream.liveStreams(sourceId);
+        const streams = await API.proxy.xtream.liveStreams(sourceId); // full payload: needs stream_url/program
+        const categoryNames = new Map(categories.map(c => [String(c.category_id), c.category_name]));
 
         // Map categories to groups (keeping m3u sourceType for downstream compatibility)
         const m3uGroups = categories.map(cat => ({
@@ -848,7 +875,7 @@ class ChannelList {
             zapBeforeStreaming: source?.zapBeforeStreaming || false,
             zapDelay: source?.zapDelay ?? 1500,
             groupId: `m3u_${sourceId}_${stream.category_id}`,
-            groupTitle: categories.find(c => String(c.category_id) === String(stream.category_id))?.category_name || 'Uncategorized',
+            groupTitle: categoryNames.get(String(stream.category_id)) || 'Uncategorized',
             sourceId,
             sourceType: 'm3u'
         }));
@@ -974,6 +1001,13 @@ class ChannelList {
      * Update Favorites group in DOM and data
      */
     updateFavoritesGroup(channel, isAdded) {
+        // Fork: with a reserved "Favorites" section the starred list lives inside section entries; rebuild.
+        if (window.Sections?.hasReserved()) {
+            const scrollTop = this.container.scrollTop;
+            this.render();
+            this.container.scrollTop = scrollTop;
+            return;
+        }
         // 1. Update Data
         if (!this.groupedChannels['Favorites']) {
             this.groupedChannels['Favorites'] = [];
@@ -1048,7 +1082,7 @@ class ChannelList {
             <img class="channel-logo" src="${this.getProxiedImageUrl(channel.tvgLogo)}" 
                  alt="" onerror="this.onerror=null;this.src='/img/placeholder.png'">
             <div class="channel-info">
-              <div class="channel-name">${this.escapeHtml(channel.name)}</div>
+              <div class="channel-name" title="${this.escapeHtml(channel.name)}">${this.escapeHtml(window.Sections ? Sections.displayName(channel.name) : channel.name)}</div>
               <div class="channel-program">${this.getProgramInfo(channel) || ''}</div>
             </div>
             <button class="favorite-btn active" title="Remove from Favorites">
@@ -1060,7 +1094,7 @@ class ChannelList {
         div.addEventListener('click', (e) => {
             if (e.target.closest('.favorite-btn')) return;
             // Pass the render ID from the dataset
-            this.selectChannel({ ...div.dataset, renderId: div.dataset.renderId });
+            this.selectChannel({ ...div.dataset, renderId: div.dataset.renderId }, { fromClick: true });
         });
         div.addEventListener('contextmenu', (e) => this.showContextMenu(e, 'channel', div.dataset));
 
@@ -1078,7 +1112,7 @@ class ChannelList {
     /**
      * Select and play a channel
      */
-    async selectChannel(dataset) {
+    async selectChannel(dataset, { fromClick = false } = {}) {
         const channel = this.channels.find(c => c.id === dataset.channelId);
         if (!channel) return;
 
@@ -1124,7 +1158,10 @@ class ChannelList {
 
             // Handle Group Expansion & Scrolling (Focus Mode)
             const groupHeader = activeItem.closest('.channel-group')?.querySelector('.group-header');
-            if (groupHeader) {
+            if (fromClick) {
+                // Fork: a mouse click selects in place; the item is already visible, so don't
+                // collapse other groups or scroll the sidebar (Focus Mode is for prev/next navigation).
+            } else if (groupHeader) {
                 const groupName = groupHeader.dataset.group;
 
                 // 1. Expand current group if needed
@@ -1137,7 +1174,7 @@ class ChannelList {
 
                 // 2. Collapse ALL other groups (Focus Mode)
                 document.querySelectorAll('.group-header').forEach(header => {
-                    if (header !== groupHeader && !header.classList.contains('collapsed')) {
+                    if (header !== groupHeader && !header.classList.contains('collapsed') && !header.classList.contains('other-header')) {
                         const otherGroup = header.dataset.group;
                         this.collapsedGroups.add(otherGroup);
                         header.classList.add('collapsed');
@@ -1182,8 +1219,10 @@ class ChannelList {
      */
     showContextMenu(e, type, data) {
         e.preventDefault();
+        if (window.Sections && Sections.prepareContextMenu(this.contextMenu, type, data, this) === false) return;
         this.contextMenu.dataset.type = type;
-        this.contextMenu.dataset.sourceId = data.sourceId;
+        // Group headers now carry data-source-id; keep the legacy value so "hide" behaves as before.
+        this.contextMenu.dataset.sourceId = type === 'group' ? undefined : data.sourceId;
         this.contextMenu.dataset.itemId = type === 'group' ? data.group : data.channelId;
         this.contextMenu.dataset.streamId = data.streamId || '';
 
@@ -1204,6 +1243,7 @@ class ChannelList {
      */
     async handleContextAction(e) {
         const action = e.target.dataset.action;
+        if (window.Sections?.isMenuAction(action)) return Sections.handleMenuAction(action, this);
         const { type, sourceId, itemId, streamId } = this.contextMenu.dataset;
 
         switch (action) {

@@ -348,13 +348,19 @@ class EpgGuide {
         // Get channels and filter out hidden ones (always enforce hidden in EPG)
         // Note: We only check individual channel visibility, not group visibility
         // A group is implicitly visible if it has any visible children
-        const playableChannels = (channelList.channels || []).filter(ch => {
+        let playableChannels = (channelList.channels || []).filter(ch => {
             // Use streamId (raw ID) for hidden check since that's what SourceManager stores
             const rawChannelId = ch.streamId || ch.id;
             const isChannelHidden = channelList.isHidden('channel', ch.sourceId, rawChannelId);
             return !isChannelHidden;
         });
 
+        // Fork: section filter (All / Favorites / a section)
+        if (window.Sections) {
+            Sections.syncGuideSelect(this);
+            playableChannels = Sections.applyGuideFilter(playableChannels,
+                ch => this.favorites.has(`${ch.sourceId}:${ch.id}`));
+        }
 
 
         if (playableChannels.length === 0) {
@@ -368,11 +374,16 @@ class EpgGuide {
         }
 
         // Match ALL playable channels with optional EPG data
+        // Maps built once per render (first occurrence wins): match by id first, then by name
+        const epgById = new Map(), epgByName = new Map();
+        for (const epg of this.channels) {
+            if (epg.id !== undefined && !epgById.has(epg.id)) epgById.set(epg.id, epg);
+            if (epg.name !== undefined && !epgByName.has(epg.name)) epgByName.set(epg.name, epg);
+        }
         const allChannels = playableChannels.map(sourceChannel => {
             // Try to find matching EPG channel by tvgId or name
-            const epgChannel = this.channels.find(epg =>
-                epg.id === sourceChannel.tvgId || epg.name === sourceChannel.name
-            );
+            const epgChannel = (sourceChannel.tvgId !== undefined && epgById.get(sourceChannel.tvgId))
+                || epgByName.get(sourceChannel.name);
             return { epgChannel, sourceChannel };
         });
 

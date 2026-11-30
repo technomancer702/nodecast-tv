@@ -103,6 +103,7 @@ const API = {
                 const params = [];
                 if (categoryId) params.push(`category_id=${categoryId}`);
                 if (options.includeHidden) params.push('includeHidden=true');
+                if (options.fields) params.push(`fields=${encodeURIComponent(options.fields)}`);
                 const query = params.length ? `?${params.join('&')}` : '';
                 return API.request('GET', `/proxy/xtream/${sourceId}/live_streams${query}`);
             },

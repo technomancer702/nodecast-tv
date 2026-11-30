@@ -555,6 +555,10 @@ class SettingsPage {
             this.loadHardwareInfo();
         }
 
+        if (tabName === 'sections') {
+            window.SectionsSettings?.show();
+        }
+
     }
 
     async show() {
