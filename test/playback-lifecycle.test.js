@@ -205,6 +205,45 @@ test('retiring a session during asynchronous startup never spawns FFmpeg or leav
     assert.equal(fs.existsSync(session.dir), false);
 });
 
+test('releasing a lease during hardware detection lets another viewer start before the probe finishes', async t => {
+    const { service, children } = serviceFixture(t);
+    const hw = require('../server/services/hwDetect');
+    let bothWaiting, finishProbe, calls = 0;
+    const entered = new Promise(resolve => { bothWaiting = resolve; });
+    const probe = new Promise(resolve => { finishProbe = resolve; });
+    t.mock.method(hw, 'getCapabilities', () => null);
+    t.mock.method(hw, 'detect', () => {
+        if (++calls === 2) bothWaiting();
+        return probe;
+    });
+    const url = 'http://provider.test/live';
+    const lease = 'stop_during_hardware_probe';
+    const first = await service.createSession(url, { ownerId: 1, playbackLeaseId: lease, hwEncoder: 'auto' });
+    const second = await service.createSession(url, { ownerId: 2, hwEncoder: 'qsv' });
+    const cancelled = assert.rejects(first.start(), /retired/);
+    const continued = second.start();
+    let timeout;
+    const deadline = new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('Session manager blocked on hardware detection')), 3000);
+    });
+    try {
+        await Promise.race([entered, deadline]);
+        const release = service.releasePlaybackLease(1, lease);
+        const copy = service.createSession(url, { ownerId: 3, videoMode: 'copy', hwEncoder: 'auto' });
+        const [, , other] = await Promise.race([Promise.all([release, cancelled, copy]), deadline]);
+        assert.equal(fs.existsSync(first.dir), false);
+        await other.start();
+        assert.equal(children.length, 1);
+        assert.ok(children[0].args.includes('copy'));
+    } finally {
+        clearTimeout(timeout);
+        finishProbe();
+        await continued;
+    }
+    assert.equal(children.length, 2);
+    assert.ok(children[1].args.includes('h264_qsv'));
+});
+
 test('cleanup waits for process close and live retries are bounded and cancellable', async t => {
     const { service, children, restarts } = serviceFixture(t);
     const session = await service.createSession('http://provider.test/live', { ownerId: 1, isLive: true });

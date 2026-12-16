@@ -83,6 +83,7 @@ class TranscodeSession extends EventEmitter {
         this.retired = false;
         this.stopping = false;
         this.startTask = null;
+        this.cancelProbeWait = null;
         this.restartTimer = null;
         this.restartCount = 0;
         this.dir = path.join(CACHE_DIR, this.id);
@@ -129,11 +130,18 @@ class TranscodeSession extends EventEmitter {
     async startProcess() {
         this.status = 'starting';
         await fs.mkdir(this.dir, { recursive: true });
-        if (this.options.videoMode !== 'copy' && ['auto', 'qsv'].includes(this.options.hwEncoder)
+        if (!this.retired && this.options.videoMode !== 'copy' && ['auto', 'qsv'].includes(this.options.hwEncoder)
             && !hwDetect.getCapabilities()) {
-            await hwDetect.detect(this.options.ffmpegPath).catch(err => {
+            // Cleanup must be able to release this session without cancelling
+            // the shared hardware probe or holding up other viewers.
+            const retired = new Promise(resolve => { this.cancelProbeWait = resolve; });
+            try {
+                await Promise.race([hwDetect.detect(this.options.ffmpegPath), retired]);
+            } catch (err) {
                 console.warn('Hardware detection failed:', err.message);
-            });
+            } finally {
+                this.cancelProbeWait = null;
+            }
         }
         if (this.retired) throw leaseError('Playback session was retired');
         const child = spawn(this.options.ffmpegPath, this.buildFFmpegArgs(), { cwd: this.dir, windowsHide: true });
@@ -691,6 +699,7 @@ class TranscodeSession extends EventEmitter {
      */
     async cleanup() {
         this.retired = true;
+        this.cancelProbeWait?.();
         clearTimeout(this.restartTimer);
         if (this.startTask) await this.startTask.catch(() => {});
         await this.stop();
