@@ -10,11 +10,24 @@ function fixture({ nodes = [], vendors = {}, inaccessible = [], pci = '', fail =
         os: { platform: () => platform }, fs: { constants: fs.constants, readdirSync: () => nodes,
             accessSync: device => { if (inaccessible.includes(device)) throw Error('EACCES'); },
             readFileSync: file => { const name = file.split('/')[4]; if (!vendors[name]) throw Error('ENOENT'); return vendors[name]; } },
-        child_process: { execSync: command => { calls.push({ command }); return pci; },
-            execFile: (binary, args, options, callback) => { calls.push({ binary, args, options }); callback(fail ? Error('Encode unavailable or timeout') : null); } }
+        child_process: { execFile: (binary, args, options, callback) => {
+            if (['lspci', 'wmic', 'nvidia-smi'].includes(binary)) {
+                calls.push({ command: binary });
+                return callback(null, pci);
+            }
+            calls.push({ binary, args, options });
+            callback(fail ? Error('Encode unavailable or timeout') : null);
+        } }
     })[name] }, { filename });
     return { hw: module.exports, calls };
 }
+test('startup and first playback share one hardware probe', async () => {
+    const f = fixture({ nodes: ['renderD128'], vendors: { renderD128: '0x8086' } });
+    const [startup, playback] = await Promise.all([f.hw.detect('ffmpeg'), f.hw.detect('ffmpeg')]);
+    assert.equal(startup, playback);
+    assert.equal(playback.recommended, 'qsv');
+    assert.equal(f.calls.filter(call => call.binary === 'ffmpeg').length, 1);
+});
 test('QSV verifies a mapped Intel device with the configured FFmpeg and bounded H.264 encode', async () => {
     const f = fixture({ nodes: ['card0', 'renderD129', 'renderD128'], vendors: { renderD129: '0x8086\n', renderD128: '0x1002' } });
     const qsv = await f.hw.detectQuickSync('/configured/ffmpeg');

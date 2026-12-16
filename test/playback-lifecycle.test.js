@@ -109,19 +109,27 @@ function ffmpegBinary() {
     return null;
 }
 const ffmpeg = ffmpegBinary();
-test('real FFmpeg creates playable HLS segments and cleans its session cache', { skip: ffmpeg ? false : 'FFmpeg unavailable' }, async t => {
+async function sampleOrigin(t, dir, live = false) {
     process.env.ALLOW_LOCAL_MEDIA_URLS = 'true'; // Synthetic loopback media origin only.
-    const { service, dir } = serviceFixture(t, {}, true);
     const sample = path.join(dir, 'sample.ts');
     const generated = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y',
-        '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=10', '-f', 'lavfi', '-i', 'sine=sample_rate=48000',
-        '-t', '12', '-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast', '-g', '20', '-c:a', 'aac', '-f', 'mpegts', sample], { encoding: 'utf8', timeout: 15000 });
+        '-f', 'lavfi', '-i', live ? 'testsrc2=size=128x96:rate=15' : 'testsrc2=size=64x64:rate=10', '-f', 'lavfi', '-i', 'sine=sample_rate=48000',
+        '-t', live ? '24' : '12', '-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast', '-g', '20', '-c:a', 'aac', '-f', 'mpegts', sample], { encoding: 'utf8', timeout: 15000 });
     assert.equal(generated.status, 0, generated.stderr);
     const bytes = fs.readFileSync(sample);
-    const server = http.createServer((req, res) => { res.setHeader('Content-Length', bytes.length); res.end(bytes); });
+    const server = http.createServer((req, res) => {
+        res.setHeader('Content-Type', 'video/mp2t');
+        if (live) res.write(bytes); // Keep the input open so EOF cannot flush a short segment.
+        else res.end(bytes);
+    });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-    const session = await service.createSession(`http://127.0.0.1:${server.address().port}/sample.ts`,
+    return `http://127.0.0.1:${server.address().port}/sample.ts`;
+}
+
+test('real FFmpeg creates playable HLS segments and cleans its session cache', { skip: ffmpeg ? false : 'FFmpeg unavailable' }, async t => {
+    const { service, dir } = serviceFixture(t, {}, true);
+    const session = await service.createSession(await sampleOrigin(t, dir),
         { ownerId: 1, ffmpegPath: ffmpeg, videoMode: 'copy', videoCodec: 'h264', audioCodec: 'aac', audioChannels: 2 });
     t.after(() => service.removeSession(session.id, 1));
     await session.start();
@@ -135,6 +143,37 @@ test('real FFmpeg creates playable HLS segments and cleans its session cache', {
     assert.equal(await session.getSegment('../session.json'), null);
     await service.removeSession(session.id, 1);
     assert.equal(fs.existsSync(session.dir), false);
+});
+
+test('a 15 fps live encode publishes a four-second HLS segment before EOF', { skip: ffmpeg ? false : 'FFmpeg unavailable' }, async t => {
+    const { service, dir } = serviceFixture(t, {}, true);
+    const session = await service.createSession(await sampleOrigin(t, dir, true), {
+        ownerId: 1, isLive: true, ffmpegPath: ffmpeg, videoMode: 'encode', hwEncoder: 'software',
+        videoHeight: 96, maxResolution: '480p', audioCodec: 'aac', audioChannels: 2
+    });
+    await session.start();
+    assert.equal(await session.waitForPlaylist(5000), true, session.error || 'No live playlist generated');
+    const playlist = await session.getPlaylist();
+    const duration = Number(playlist.match(/#EXTINF:([\d.]+)/)?.[1]);
+    assert.ok(Math.abs(duration - 4) < 0.1, playlist);
+    t.diagnostic(`First segment duration: ${duration}s`);
+});
+
+test('copy and on-demand video keep their original keyframe strategy', async t => {
+    const { service } = serviceFixture(t);
+    for (const [isLive, videoMode] of [[true, 'copy'], [false, 'encode']]) {
+        const session = await service.createSession('http://provider.test/video', { ownerId: 1, isLive, videoMode });
+        assert.ok(!session.buildFFmpegArgs().includes('-force_key_frames'));
+    }
+});
+
+test('playlist readiness is checked even at the deadline unless the session has failed', async t => {
+    const { service } = serviceFixture(t);
+    const session = await service.createSession('http://provider.test/live', { ownerId: 1 });
+    session.isPlaylistReady = async () => true;
+    assert.equal(await session.waitForPlaylist(0), true);
+    session.status = 'error';
+    assert.equal(await session.waitForPlaylist(0), false);
 });
 
 test('concurrent session creation respects account limits without poisoning the manager', async t => {

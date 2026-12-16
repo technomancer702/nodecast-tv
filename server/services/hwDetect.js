@@ -9,12 +9,20 @@
  * Results are cached at startup and exposed via API.
  */
 
-const { execSync, execFile } = require('child_process');
+const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 
 // Cache detection results
 let hwCapabilities = null;
+let pendingDetection = null;
+
+function queryDevice(binary, args, timeout = 5000) {
+    return new Promise((resolve, reject) => {
+        execFile(binary, args, { timeout, encoding: 'utf8', windowsHide: true },
+            (err, stdout) => err ? reject(err) : resolve(stdout));
+    });
+}
 
 /**
  * NVIDIA GPU compute capability requirements for codec support
@@ -32,10 +40,7 @@ const NVDEC_MIN_COMPUTE = {
 async function detectNvidia() {
     try {
         // Query GPU info via nvidia-smi
-        const result = execSync(
-            'nvidia-smi --query-gpu=name,compute_cap --format=csv,noheader',
-            { timeout: 5000, encoding: 'utf-8', windowsHide: true }
-        );
+        const result = await queryDevice('nvidia-smi', ['--query-gpu=name,compute_cap', '--format=csv,noheader']);
 
         const lines = result.trim().split('\n');
         if (lines.length === 0 || !lines[0]) {
@@ -88,19 +93,13 @@ async function detectVAAPI() {
 
     try {
         // Check for render nodes
-        const result = execSync('ls /dev/dri/renderD* 2>/dev/null', {
-            timeout: 2000,
-            encoding: 'utf-8',
-            shell: true
-        });
-
-        const devices = result.trim().split('\n').filter(d => d);
+        const devices = fs.readdirSync('/dev/dri').filter(name => /^renderD\d+$/.test(name)).sort();
         if (devices.length === 0) {
             return { available: false, reason: 'No render devices found' };
         }
 
         // Use first available device
-        const device = devices[0];
+        const device = '/dev/dri/' + devices[0];
         console.log(`[HwDetect] VAAPI device found: ${device}`);
 
         return {
@@ -122,8 +121,7 @@ async function detectVAAPI() {
 async function detectQuickSync(ffmpegPath = 'ffmpeg') {
     try {
         if (os.platform() === 'win32') {
-            const result = execSync('wmic path win32_VideoController get name',
-                { timeout: 5000, encoding: 'utf-8', windowsHide: true });
+            const result = await queryDevice('wmic', ['path', 'win32_VideoController', 'get', 'name']);
             return result.toLowerCase().includes('intel')
                 ? { available: true, encoder: 'h264_qsv', decoder: 'h264_qsv' }
                 : { available: false, reason: 'No Intel GPU found' };
@@ -143,7 +141,7 @@ async function detectQuickSync(ffmpegPath = 'ffmpeg') {
         // Some containers hide sysfs. Only use the PCI fallback for a single unclassified mapped device.
         if (!intel.length && nodes.length === 1 && unknown.length === 1) {
             try {
-                const pci = execSync('lspci', { timeout: 2000, encoding: 'utf8', windowsHide: true });
+                const pci = await queryDevice('lspci', [], 2000);
                 if (pci.split('\n').some(line => /VGA|display|3D/i.test(line) && /intel/i.test(line))) intel.push(unknown[0]);
             } catch { /* No PCI utility or Intel adapter visible. */ }
         }
@@ -179,10 +177,7 @@ async function detectAMF() {
 
     try {
         // Windows: Check via WMIC for AMD/Radeon
-        const result = execSync(
-            'wmic path win32_VideoController get name',
-            { timeout: 5000, encoding: 'utf-8', windowsHide: true }
-        );
+        const result = await queryDevice('wmic', ['path', 'win32_VideoController', 'get', 'name']);
 
         const lowerResult = result.toLowerCase();
         const hasAmdGpu = lowerResult.includes('amd') || lowerResult.includes('radeon');
@@ -224,7 +219,11 @@ async function detect(ffmpegPath) {
     if (hwCapabilities !== null) {
         return hwCapabilities;
     }
+    pendingDetection ||= probeHardware(ffmpegPath).finally(() => { pendingDetection = null; });
+    return pendingDetection;
+}
 
+async function probeHardware(ffmpegPath) {
     console.log('[HwDetect] Probing hardware acceleration capabilities...');
 
     const [nvidia, vaapi, qsv, amf] = await Promise.all([

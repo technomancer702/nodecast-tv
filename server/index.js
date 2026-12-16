@@ -225,6 +225,12 @@ app.use((err, req, res, next) => {
 const server = app.listen(PORT, async () => {
     console.log(`NodeCast TV server running on http://localhost:${server.address().port}`);
 
+    if (process.env.NODECAST_DISABLE_BACKGROUND_JOBS !== 'true') {
+        services.hwDetect.detect(app.locals.ffmpegPath || 'ffmpeg').catch(err => {
+            console.warn('Hardware detection failed:', err.message);
+        });
+    }
+
     // Finish SSO discovery before announcing readiness. Local login remains available on failure.
     await authRoutes.oidcReady;
     // Load plugins
@@ -239,13 +245,5 @@ const server = app.listen(PORT, async () => {
         await syncService.syncAll().catch(console.error);
         // Start the server-side sync timer after initial sync
         await syncService.startSyncTimer().catch(console.error);
-
-        // Detect hardware acceleration capabilities
-        try {
-            const hwDetect = require('./services/hwDetect');
-            await hwDetect.detect(app.locals.ffmpegPath || 'ffmpeg');
-        } catch (err) {
-            console.warn('Hardware detection failed:', err.message);
-        }
     }, 5000);
 });
