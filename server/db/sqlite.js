@@ -42,6 +42,8 @@ function initSchema() {
             data JSON -- Extra provider data
         );
         CREATE INDEX IF NOT EXISTS idx_categories_source_type ON categories(source_id, type);
+        CREATE INDEX IF NOT EXISTS idx_hidden_categories
+            ON categories(source_id, type, category_id) WHERE is_hidden = 1;
     `);
 
     // Playlist Items (Channels, Movies, Series, Episodes)
@@ -73,6 +75,11 @@ function initSchema() {
         );
         CREATE INDEX IF NOT EXISTS idx_items_source_type ON playlist_items(source_id, type);
         CREATE INDEX IF NOT EXISTS idx_items_category ON playlist_items(source_id, category_id);
+        CREATE INDEX IF NOT EXISTS idx_hidden_items
+            ON playlist_items(source_id, type, item_id) WHERE is_hidden = 1;
+        -- Home requests the newest visible items of a type across all sources.
+        CREATE INDEX IF NOT EXISTS idx_recent_items
+            ON playlist_items(type, added_at DESC) WHERE is_hidden = 0;
     `);
 
     // EPG Programs
