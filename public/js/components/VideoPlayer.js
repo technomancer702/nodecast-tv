@@ -35,6 +35,12 @@ class VideoPlayer {
         this.currentUrl = null;
         this.settingsLoaded = false;
 
+        // Home can select a favorite before settings and the other controls are ready.
+        document.getElementById('btn-stop')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.stop();
+        });
+
         // Settings - start with defaults, load from server async
         this.settings = this.getDefaultSettings();
 
@@ -221,12 +227,6 @@ class VideoPlayer {
         btnPlay?.addEventListener('click', (e) => {
             e.stopPropagation();
             togglePlay();
-        });
-
-        // Stop button (ends playback and the server-side transcode session)
-        document.getElementById('btn-stop')?.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this.stop();
         });
 
         // Center play button (large button shown when paused)

@@ -1059,8 +1059,11 @@ class ChannelList {
 
         // A dashboard favorite can be selected before the player settings arrive.
         const player = window.app?.player;
-        await player?.ready;
-        if (this.currentChannel !== channel) return;
+        if (!player) return;
+        const generation = player.playbackGeneration;
+        const stillSelected = () => this.currentChannel === channel && player.playbackGeneration === generation;
+        await player.ready;
+        if (!stillSelected()) return;
         let streamUrl;
         if (channel.sourceType === 'xtream') {
             // Get stream format from player settings (server-side) or fallback
@@ -1072,7 +1075,7 @@ class ChannelList {
         }
 
         // Play channel
-        if (player && this.currentChannel === channel) {
+        if (stillSelected()) {
             player.play(channel, streamUrl);
         }
     }

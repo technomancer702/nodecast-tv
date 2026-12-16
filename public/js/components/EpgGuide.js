@@ -169,7 +169,7 @@ class EpgGuide {
         try {
             if (!this.fullGuide) this.container.innerHTML = '<div class="loading"></div>';
             await this.ensureData(true, forceRefresh);
-            if (window.app?.currentPage === 'guide') this.render();
+            if (window.app?.currentPage === 'guide') this.render(forceRefresh);
         } catch (err) {
             console.error('Error loading EPG:', err);
             this.container.textContent = err.message;
@@ -292,7 +292,7 @@ class EpgGuide {
     /**
      * Render the EPG grid
      */
-    render() {
+    render(preserveScroll = false) {
         // Get channel list instance
         const channelList = window.app?.channelList;
         if (!channelList) return;
@@ -379,6 +379,10 @@ class EpgGuide {
         // Calculate total height for virtual scrolling
         const totalHeight = this.filteredChannels.length * this.rowHeight;
 
+        // Capture the current position after the fetch, including any scrolling during it.
+        const previousTop = preserveScroll ? this.scrollContainer?.scrollTop : 0;
+        const previousLeft = preserveScroll ? this.scrollContainer?.scrollLeft : 0;
+
         // Build HTML structure - header is INSIDE scroll container for natural sync
         this.container.innerHTML = `
       <div class="epg-container" style="position: relative;">
@@ -427,7 +431,8 @@ class EpgGuide {
 
         // No need for horizontal scroll sync anymore - header is inside scroll container
 
-        // Initial render of visible rows
+        // Restore before calculating the visible rows so we render the right channels.
+        if (preserveScroll) this.scrollContainer.scrollTo(previousLeft || 0, previousTop || 0);
         this.updateVisibleRows();
 
         // Sync header corner width with actual sidebar width (handles CSS overrides)
