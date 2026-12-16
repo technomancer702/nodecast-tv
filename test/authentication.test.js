@@ -218,6 +218,79 @@ test('legacy case-only accounts retain exact logins and reject ambiguous case va
     assert.equal(resolved.status, 200); assert.equal(resolved.body.user.username, 'Twin');
 });
 
+test('a dashboard favorite plays through FFmpeg while the channel list is still pending',
+    { skip: process.env.NODECAST_BROWSER_TESTS !== '1', timeout: 60000 }, async t => {
+        const fixture = await serverFixture(t);
+        const binary = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0 ? 'ffmpeg' : require('ffmpeg-static');
+        const sample = path.join(fixture.dir, 'sample.ts');
+        const generated = spawnSync(binary, ['-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=10', '-f', 'lavfi', '-i', 'sine=sample_rate=48000',
+            '-t', '24', '-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast', '-g', '20', '-c:a', 'aac',
+            '-f', 'mpegts', sample], { encoding: 'utf8', timeout: 15000 });
+        assert.equal(generated.status, 0, generated.stderr);
+        const media = fs.readFileSync(sample);
+        const provider = http.createServer((req, res) => {
+            res.writeHead(200, { 'Content-Type': 'video/mp2t' });
+            res.write(media); // Keep the live input open after supplying several segments.
+        });
+        await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+        t.after(() => new Promise(resolve => { provider.close(resolve); provider.closeAllConnections(); }));
+
+        const admin = await fixture.request('/api/auth/setup', post({ username: 'Owner', password: 'owner-password' }));
+        const cookie = admin.cookie.split(';')[0], headers = { Cookie: cookie };
+        const file = path.join(fixture.dir, 'db.json');
+        const config = JSON.parse(fs.readFileSync(file));
+        config.sources = [{ id: 2, name: 'Provider', type: 'xtream', enabled: true,
+            url: `http://127.0.0.1:${provider.address().port}`, username: 'user', password: 'secret' }];
+        Object.assign(config.settings, { hwEncoder: 'software', autoTranscode: false, forceTranscode: true });
+        fs.writeFileSync(file, JSON.stringify(config));
+        const favorite = await fixture.request('/api/favorites', { headers, ...post({ sourceId: 2, itemId: 'xtream_2_7' }) });
+        assert.equal(favorite.status, 200);
+        const db = require('better-sqlite3')(path.join(fixture.dir, 'content.db'));
+        try {
+            db.exec(`INSERT INTO playlist_items(id,source_id,item_id,type,name,category_id,data)
+                VALUES ('2:7',2,'7','live','Station','1','{"epg_channel_id":"station"}');
+                INSERT INTO categories(id,source_id,category_id,type,name) VALUES ('2:1',2,'1','live','News')`);
+            const insert = db.prepare('INSERT INTO epg_programs(source_id,channel_id,start_time,end_time,title) VALUES (2,?,?,?,?)');
+            const now = Date.now();
+            insert.run('station', now - 60000, now + 3600000, 'Current');
+            insert.run('station', now + 3600000, now + 7200000, 'Later');
+        } finally { db.close(); }
+
+        const browser = await require('playwright').chromium.launch({ headless: true,
+            executablePath: process.env.NODECAST_BROWSER_EXECUTABLE || undefined });
+        t.after(() => browser.close());
+        const page = await browser.newPage();
+        const split = cookie.indexOf('=');
+        await page.context().addCookies([{ name: cookie.slice(0, split), value: cookie.slice(split + 1), url: fixture.base }]);
+        const requests = [], errors = [];
+        page.on('request', request => requests.push(new URL(request.url()).pathname + new URL(request.url()).search));
+        page.on('pageerror', err => errors.push(err.message));
+        await page.route('https://fonts.**', route => route.abort());
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        await page.route('**/api/channels/live?**', async route => { await gate; await route.continue(); });
+        await page.goto(fixture.base);
+        await page.waitForSelector('.channel-tile');
+        assert.ok(!requests.some(url => /live_streams|channels\/live|proxy\/epg/.test(url)));
+        try {
+            const session = page.waitForResponse(r => r.url().endsWith('/api/transcode/session'));
+            await page.click('.channel-tile');
+            const response = await session;
+            assert.equal(response.status(), 200);
+            await page.waitForFunction(() => window.app.player.video.readyState >= 2);
+            assert.equal(await page.evaluate(() => window.app.channelList.channels.length), 0);
+        } finally { release(); }
+        await page.waitForSelector('.channel-item .channel-program');
+        await page.waitForFunction(() => document.querySelector('.channel-item .channel-program')?.textContent === 'Current');
+        assert.ok(requests.includes('/api/proxy/epg/2?view=now'));
+        assert.ok(!requests.includes('/api/proxy/epg/2'));
+        await page.evaluate(() => { window.app.player.stop(); window.app.navigateTo('guide'); });
+        await page.waitForFunction(() => window.app.epgGuide.fullGuide && document.querySelector('.epg-channel-row'));
+        assert.equal(await page.evaluate(() => window.app.epgGuide.programmesByChannel.get('station').length), 2);
+        assert.deepEqual(errors, []);
+    });
+
 test('recorded TS movies and series use copy sessions, preserve totals and seek on a provider without ranges',
     { skip: process.env.NODECAST_BROWSER_TESTS === '1' ? false : 'Browser tests enabled in CI', timeout: 90000 }, async t => {
         const { chromium }=require('playwright');
@@ -245,7 +318,6 @@ test('recorded TS movies and series use copy sessions, preserve totals and seek 
         const page=await context.newPage(),requests=[],errors=[];
         page.on('pageerror',error=>errors.push(error.message));
         page.on('request',request=>{if(request.url().includes('/api/transcode/session'))requests.push(JSON.parse(request.postData()));});
-        await page.route('https://cdn.jsdelivr.net/npm/hls.js@1.5.7/dist/hls.min.js',route=>route.fulfill({contentType:'application/javascript',body:fs.readFileSync(require.resolve('hls.js/dist/hls.min.js'))}));
         await page.route('https://fonts.**',route=>route.abort());
         await page.route('**/api/probe?**',async route=>{const response=await route.fetch();const info=await response.json();await route.fulfill({response,json:{...info,duration:0}});});
         await page.goto(fixture.base);await page.waitForFunction(()=>window.app?.pages?.watch);

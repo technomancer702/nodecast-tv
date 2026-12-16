@@ -39,7 +39,7 @@ class VideoPlayer {
         this.settings = this.getDefaultSettings();
 
         // Load settings from server, then init
-        this.loadSettingsFromServer().then(() => {
+        this.ready = this.loadSettingsFromServer().then(() => {
             this.init();
         });
     }
@@ -996,42 +996,17 @@ class VideoPlayer {
             return;
         }
         try {
-            // First, try to use the centralized EpgGuide data (already loaded)
-            if (window.app && window.app.epgGuide && window.app.epgGuide.programmes) {
-                const epgGuide = window.app.epgGuide;
-
-                // Get current program from EpgGuide
-                const currentProgram = epgGuide.getCurrentProgram(channel.tvgId, channel.name);
-
-                if (currentProgram) {
-                    // Find upcoming programs from the guide's data
-                    const epgChannel = epgGuide.channelMap?.get(channel.tvgId) ||
-                        epgGuide.channelMap?.get(channel.name?.toLowerCase());
-
-                    let upcoming = [];
-                    if (epgChannel) {
-                        const now = Date.now();
-                        upcoming = epgGuide.programmes
-                            .filter(p => p.channelId === epgChannel.id && new Date(p.start).getTime() > now)
-                            .slice(0, 5)
-                            .map(p => ({
-                                title: p.title,
-                                start: new Date(p.start),
-                                stop: new Date(p.stop),
-                                description: p.desc || ''
-                            }));
-                    }
-
-                    this.updateNowPlaying(channel, {
-                        current: {
-                            title: currentProgram.title,
-                            start: new Date(currentProgram.start),
-                            stop: new Date(currentProgram.stop),
-                            description: currentProgram.desc || ''
-                        },
-                        upcoming
-                    });
-                    return; // Success, exit early
+            // A favorite may start playing before the sidebar has loaded.
+            const guide = window.app?.epgGuide;
+            if (guide) {
+                await guide.loadLive();
+                if (this.currentChannel !== channel) return;
+                const current = guide.getCurrentProgram(channel.tvgId, channel.name);
+                if (current) {
+                    this.updateNowPlaying(channel, { current });
+                    const upcoming = await guide.getUpcoming(channel.tvgId, channel.name);
+                    if (this.currentChannel === channel) this.updateNowPlaying(channel, { current, upcoming });
+                    return;
                 }
             }
 

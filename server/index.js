@@ -36,6 +36,7 @@ app.use(passport.initialize());
 app.use(passport.session());
 
 app.use(express.static(path.join(__dirname, '..', 'public')));
+app.get('/vendor/hls.min.js', (req, res) => res.sendFile(require.resolve('hls.js/dist/hls.min.js')));
 
 // FFMPEG Configuration (optional - for transcoding support)
 // Priority: 1. System FFmpeg (better Docker DNS support), 2. ffmpeg-static npm package
@@ -236,8 +237,7 @@ const server = app.listen(PORT, async () => {
 
     // Trigger background sync with delay to allow server to settle
     setTimeout(async () => {
-        await syncService.syncAll().catch(console.error);
-        // Start the server-side sync timer after initial sync
+        // The timer checks persisted source status before its first refresh.
         await syncService.startSyncTimer().catch(console.error);
 
         // Detect hardware acceleration capabilities

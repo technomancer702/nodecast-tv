@@ -14,7 +14,7 @@ class SyncService {
     constructor() {
         this.lastSyncTime = null; // Track when global sync last completed
         this._syncTimer = null;   // Server-side sync timer
-        this._currentInterval = null;
+        this._timerGeneration = 0;
     }
 
     invalidateEpgSource(sourceId) {
@@ -29,57 +29,60 @@ class SyncService {
         return this.lastSyncTime;
     }
 
-    /**
-     * Start the server-side sync timer based on settings
-     * Should be called once on server startup after initial sync
-     */
+    // Use the persisted completion times so restarting neither reimports a fresh
+    // playlist nor postpones its next refresh by a whole interval.
     async startSyncTimer() {
-        // Get interval from settings
-        const currentSettings = await settings.get();
-        const intervalHours = parseInt(currentSettings.epgRefreshInterval) || 24;
-
-        // If interval is 0, don't start timer (manual only mode)
-        if (intervalHours <= 0) {
-            console.log('[Sync] Auto-sync disabled (manual only mode)');
-            this.stopSyncTimer();
-            this._currentInterval = 0;
-            return;
-        }
-
-        const intervalMs = intervalHours * 60 * 60 * 1000;
-
-        // Don't restart if interval hasn't changed and timer exists
-        if (this._currentInterval === intervalHours && this._syncTimer) {
-            console.log(`[Sync] Timer already running for ${intervalHours} hours, not restarting`);
-            return;
-        }
-
-        // Clear existing timer
         this.stopSyncTimer();
+        const generation = this._timerGeneration;
+        const configured = parseInt((await settings.get()).epgRefreshInterval, 10);
+        const hours = Number.isFinite(configured) ? configured : 24;
+        if (hours <= 0 || generation !== this._timerGeneration) return;
 
-        const nextSyncTime = new Date(Date.now() + intervalMs);
-        console.log(`[Sync] Starting server-side sync timer: every ${intervalHours} hours`);
-        console.log(`[Sync] Next scheduled sync at: ${nextSyncTime.toLocaleString()}`);
-
-        this._syncTimer = setInterval(async () => {
-            console.log('[Sync] Scheduled sync triggered');
-            await this.syncAll();
-            // Log next sync time
-            const next = new Date(Date.now() + intervalMs);
-            console.log(`[Sync] Next scheduled sync at: ${next.toLocaleString()}`);
-        }, intervalMs);
-
-        this._currentInterval = intervalHours;
+        const interval = hours * 60 * 60 * 1000;
+        const run = async () => {
+            let delay = interval;
+            try {
+                delay = await this.syncDueSources(interval, generation);
+            } catch (err) {
+                console.error('[Sync] Scheduled sync failed:', err);
+            }
+            if (generation === this._timerGeneration) {
+                this._syncTimer = setTimeout(run, Math.max(1000, Math.min(delay, 2147483647)));
+            }
+        };
+        await run();
     }
 
-    /**
-     * Stop the server-side sync timer
-     */
-    stopSyncTimer() {
-        if (this._syncTimer) {
-            clearInterval(this._syncTimer);
-            this._syncTimer = null;
+    async syncDueSources(interval, generation = this._timerGeneration) {
+        const enabled = (await sources.getAll()).filter(s => s.enabled);
+        const db = getDb();
+        const status = db.prepare("SELECT last_sync, status FROM sync_status WHERE source_id = ? AND type = 'all'");
+        const hasChannels = db.prepare("SELECT 1 FROM playlist_items WHERE source_id = ? AND type = 'live' LIMIT 1");
+        let next = Date.now() + interval;
+        for (const source of enabled) {
+            if (generation !== this._timerGeneration) break;
+            if (activeSyncs.has(source.id)) continue;
+            const last = status.get(source.id);
+            const now = Date.now();
+            const updated = Date.parse(source.updated_at) || 0;
+            const fresh = last?.status === 'success' && last.last_sync <= now
+                && last.last_sync + interval > now && updated <= last.last_sync
+                && (source.type === 'epg' || hasChannels.get(source.id));
+            if (fresh) {
+                next = Math.min(next, last.last_sync + interval);
+                if (last.last_sync > this.lastSyncTime) this.lastSyncTime = new Date(last.last_sync);
+                continue;
+            }
+            await this.syncSource(source.id);
+            this.lastSyncTime = new Date();
         }
+        return next - Date.now();
+    }
+
+    stopSyncTimer() {
+        this._timerGeneration++;
+        clearTimeout(this._syncTimer);
+        this._syncTimer = null;
     }
 
     /**

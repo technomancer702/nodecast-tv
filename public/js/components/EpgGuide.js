@@ -13,8 +13,9 @@ class EpgGuide {
         this.groupSelect = document.getElementById('epg-group-select');
         this.searchInput = document.getElementById('epg-search');
 
-        this.channels = [];
-        this.programmes = [];
+        this.programmesByChannel = new Map();
+        this.channelMap = new Map();
+        this.fullGuide = false;
         this.currentDate = new Date();
         this.timeOffset = 0; // Hours offset from now
         this.pixelsPerMinute = 6.67; // Width scaling (30min = 200px)
@@ -129,25 +130,10 @@ class EpgGuide {
         // Clear any existing timer
         this.stopBackgroundRefresh();
 
-        // Refresh display from cache every 5 minutes to pick up server-side sync results
-        const refreshIntervalMs = 5 * 60 * 1000; // 5 minutes
-
-        console.log('[EPG] Starting display refresh timer: every 5 minutes');
-
-        this._backgroundRefreshTimer = setInterval(async () => {
-            console.log('[EPG] Refreshing EPG display from cache');
-            try {
-                await this.fetchEpgData(false); // Fetch cached data (no force refresh)
-
-                // Update channel list program info if visible
-                if (window.app?.channelList) {
-                    window.app.channelList.clearProgramInfoCache();
-                    window.app.channelList.updateVisibleEpgInfo?.();
-                }
-            } catch (err) {
-                console.error('[EPG] Display refresh failed:', err);
-            }
-        }, refreshIntervalMs);
+        this._backgroundRefreshTimer = setInterval(() => {
+            if (window.app?.currentPage === 'guide') this.loadEpg(true);
+            else if (window.app?.currentPage === 'live') this.loadLive();
+        }, 5 * 60 * 1000);
     }
 
     /**
@@ -171,138 +157,104 @@ class EpgGuide {
     /**
      * Load EPG data (server-side caching)
      */
+    async loadLive() {
+        try {
+            await this.ensureData(false);
+        } catch (err) {
+            console.warn('Background EPG fetch failed:', err.message);
+        }
+    }
+
     async loadEpg(forceRefresh = false) {
         try {
-            this.container.innerHTML = '<div class="loading"></div>';
-            await this.fetchEpgData(forceRefresh);
-            this.lastRefreshTime = new Date();
-            this.render();
-
-            // Start background refresh timer after initial load
-            // This ensures EPG data stays fresh while the app is open
-            this.startBackgroundRefresh();
+            if (!this.fullGuide) this.container.innerHTML = '<div class="loading"></div>';
+            await this.ensureData(true, forceRefresh);
+            if (window.app?.currentPage === 'guide') this.render();
         } catch (err) {
             console.error('Error loading EPG:', err);
-            this.container.innerHTML = `
-        <div class="empty-state">
-          <p>Error loading EPG</p>
-          <p class="hint">${err.message}</p>
-        </div>
-      `;
+            this.container.textContent = err.message;
         }
     }
 
-    /**
-     * Fetch EPG data from sources
-     */
-    async fetchEpgData(forceRefresh = false) {
-        // Get ALL sources and filter for EPG-capable types
+    async ensureData(full, force = false) {
+        // A late sidebar response must never replace the full guide.
+        while (this.pending) {
+            await this.pending;
+            if (!force && (!full || this.fullGuide)) return;
+        }
+        if (!force && (!full || this.fullGuide) && Date.now() - this.lastRefreshTime < 5 * 60 * 1000) return;
+        const task = this.pending = this.fetchEpgData(full);
+        try {
+            await task;
+            this.lastRefreshTime = new Date();
+            window.app?.channelList?.updateVisibleEpgInfo();
+            this.startBackgroundRefresh();
+        } finally {
+            if (this.pending === task) this.pending = null;
+        }
+    }
+
+    async fetchEpgData(full) {
         const allSources = await API.sources.getAll();
         const sources = allSources.filter(s => (s.type === 'epg' || s.type === 'xtream') && s.enabled);
+        if (!sources.length) throw new Error('No EPG sources or Xtream accounts configured');
 
-        if (sources.length === 0) {
-            throw new Error('No EPG sources or Xtream accounts configured');
-        }
-
-        // Build query params for server-side caching
-        // Sync interval is controlled by server, we just hint at max cache age
-        const maxAge = 24; // hours - server controls actual refresh
-        const queryParams = forceRefresh ? '?refresh=1' : `?maxAge=${maxAge}`;
-
-        // Load EPG from ALL sources in parallel
-        const fetchPromises = sources.map(async (source) => {
+        const results = await Promise.all(sources.map(async source => {
             try {
-                const response = await fetch(`/api/proxy/epg/${source.id}${queryParams}`);
-                if (!response.ok) throw new Error(`Status ${response.status}`);
-                return await response.json();
-            } catch (e) {
-                console.warn(`Failed to load EPG for source ${source.name}:`, e);
+                const data = await API.request('GET', `/proxy/epg/${source.id}${full ? '' : '?view=now'}`);
+                return { ...data, sourceId: source.id };
+            } catch (err) {
+                console.warn('Failed to load EPG:', err.message);
                 return null;
             }
-        });
+        }));
+        const loaded = results.filter(Boolean);
+        if (!loaded.length) throw new Error('Failed to load EPG data from any source');
 
-        const results = await Promise.all(fetchPromises);
-
-        // Merge results
-        this.channels = [];
-        this.programmes = [];
-
-        let hasData = false;
-        results.forEach(data => {
-            if (data) {
-                if (data.channels && data.channels.length > 0) {
-                    this.channels = this.channels.concat(data.channels);
-                }
-                if (data.programmes && data.programmes.length > 0) {
-                    this.programmes = this.programmes.concat(data.programmes);
-                }
-                if (data.channels || data.programmes) {
-                    hasData = true;
-                }
-            }
-        });
-
-        if (!hasData) {
-            throw new Error('Failed to load EPG data from any source');
+        if (full) {
+            const favs = await API.favorites.getAll(null, 'channel');
+            this.favorites = new Set(favs.map(f => `${f.source_id}:${f.item_id}`));
         }
 
-        // Build secondary indexes for faster lookup
         this.channelMap = new Map();
-        // Index by ID
-        this.channels.forEach(ch => {
-            this.channelMap.set(ch.id, ch);
-            // Also index by name (normalized) for fallback matching
-            if (ch.name) {
-                this.channelMap.set(ch.name.toLowerCase(), ch);
+        this.programmesByChannel = new Map();
+        for (const { sourceId, channels, programmes } of loaded) {
+            for (const ch of channels) {
+                ch.sourceId = sourceId;
+                this.channelMap.set(ch.id, ch);
+                if (ch.name) this.channelMap.set(ch.name.toLowerCase(), ch);
             }
-        });
-
-        // Load favorites
-        const favs = await API.favorites.getAll();
-        this.favorites = new Set(favs.map(f => `${f.source_id}:${f.item_id}`));
+            for (const program of programmes) {
+                const list = this.programmesByChannel.get(program.channelId);
+                if (list) list.push(program);
+                else this.programmesByChannel.set(program.channelId, [program]);
+            }
+        }
+        this.fullGuide = full;
     }
 
-    /**
-     * Get current program for a channel
-     * @param {string} tvgId - The EPG channel ID (tvg-id)
-     * @param {string} channelName - The channel name (for fallback)
-     * @returns {object|null} Program object with title, start, stop
-     */
+    matchChannel(tvgId, name) {
+        return this.channelMap.get(tvgId) || this.channelMap.get(name?.toLowerCase());
+    }
+
     getCurrentProgram(tvgId, channelName) {
-        if (!this.programmes || this.programmes.length === 0) return null;
+        const channel = this.matchChannel(tvgId, channelName);
+        const now = Date.now();
+        return this.programmesByChannel.get(channel?.id)?.find(p =>
+            new Date(p.start).getTime() <= now && now < new Date(p.stop).getTime()) || null;
+    }
 
-        // Find EPG channel using fast map lookup
-        let epgChannel = null;
-        if (tvgId && this.channelMap && this.channelMap.has(tvgId)) {
-            epgChannel = this.channelMap.get(tvgId);
-        } else if (channelName && this.channelMap) {
-            epgChannel = this.channelMap.get(channelName.toLowerCase());
-        } else {
-            // Fallback to slow search if map fails or not built yet
-            epgChannel = this.channels.find(epg =>
-                (tvgId && epg.id === tvgId) || epg.name === channelName
-            );
+    async getUpcoming(tvgId, channelName) {
+        const channel = this.matchChannel(tvgId, channelName);
+        if (!channel) return [];
+        let programs = this.programmesByChannel.get(channel.id) || [];
+        if (!this.fullGuide) {
+            const result = await API.request('GET', `/proxy/epg/${channel.sourceId}?channel=${encodeURIComponent(channel.id)}`);
+            programs = result.programmes;
         }
-
-        if (!epgChannel) return null;
-
-        const now = new Date();
-        const nowTime = now.getTime();
-
-        // Filter programs for this channel
-        const current = this.programmes.find(p => {
-            if (p.channelId !== epgChannel.id) return false;
-            const start = new Date(p.start).getTime();
-            const stop = new Date(p.stop).getTime();
-            return nowTime >= start && nowTime < stop;
-        });
-
-        return current ? {
-            title: current.title,
-            start: current.start,
-            stop: current.stop,
-            description: current.description
-        } : null;
+        const now = Date.now();
+        return programs.filter(p => new Date(p.start).getTime() > now)
+            .sort((a, b) => new Date(a.start) - new Date(b.start)).slice(0, 5);
     }
 
     /**
@@ -370,9 +322,7 @@ class EpgGuide {
         // Match ALL playable channels with optional EPG data
         const allChannels = playableChannels.map(sourceChannel => {
             // Try to find matching EPG channel by tvgId or name
-            const epgChannel = this.channels.find(epg =>
-                epg.id === sourceChannel.tvgId || epg.name === sourceChannel.name
-            );
+            const epgChannel = this.matchChannel(sourceChannel.tvgId, sourceChannel.name);
             return { epgChannel, sourceChannel };
         });
 
@@ -564,8 +514,7 @@ class EpgGuide {
         // Get programs if EPG data exists
         let channelProgrammes = [];
         if (epgChannel) {
-            channelProgrammes = this.programmes
-                .filter(p => p.channelId === epgChannel.id)
+            channelProgrammes = (this.programmesByChannel.get(epgChannel.id) || [])
                 .filter(p => {
                     const start = new Date(p.start);
                     const stop = new Date(p.stop);

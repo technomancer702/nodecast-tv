@@ -45,6 +45,7 @@ router.put('/', async (req, res) => {
 router.delete('/', async (req, res) => {
     try {
         const defaultSettings = await settings.reset();
+        syncService.restartSyncTimer().catch(console.error);
         res.json(defaultSettings);
     } catch (err) {
         console.error('Error resetting settings:', err);
