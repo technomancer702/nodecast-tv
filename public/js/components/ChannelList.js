@@ -13,7 +13,6 @@ class ChannelList {
         this.contextMenu = document.getElementById('context-menu');
 
         this.channels = [];
-        this.groups = [];
         this.hiddenItems = new Set(); // Set<"type:sourceId:itemId">
         this.collapsedGroups = new Set(); // Track collapsed groups
         this._userExpandedGroups = new Set(); // Track groups user has explicitly expanded
@@ -21,7 +20,7 @@ class ChannelList {
         this.visibleFavorites = new Set(); // Set<"sourceId:channelId">
         this.currentChannel = null;
         this.sources = [];
-        this.isLoading = false;
+        this.initialLoad = null;
         this.renderedChannels = [];
 
         this.loadCollapsedState();
@@ -213,18 +212,11 @@ class ChannelList {
         // Clear the cache so we get fresh data
         this.clearProgramInfoCache();
 
-        // Find all visible channel items and update their program info
         const channelItems = this.container.querySelectorAll('.channel-item');
+        if (!channelItems.length) return;
+        const byId = new Map(this.channels.map(ch => [ch.id, ch]));
         channelItems.forEach(item => {
-            const channelId = item.dataset.channelId;
-            const sourceId = item.dataset.sourceId;
-
-            // Find the channel data
-            const channel = this.channels.find(c =>
-                String(c.id) === String(channelId) &&
-                String(c.sourceId) === String(sourceId)
-            );
-
+            const channel = byId.get(item.dataset.channelId);
             if (channel) {
                 const programInfo = this.getProgramInfo(channel);
                 const programElement = item.querySelector('.channel-program');
@@ -234,8 +226,6 @@ class ChannelList {
             }
         });
     }
-
-    // ... (loadSources, loadChannels, loadAllChannels, loadXtreamChannels, loadM3uChannels, loadHiddenItems, isHidden, loadFavorites, isFavorite, toggleFavorite methods remain same)
 
     /**
      * Get current program info string - cached for performance
@@ -367,7 +357,9 @@ class ChannelList {
 
         // Build rendered channel list for navigation (matches visual order)
         this.renderedChannels = [];
+        this.groupOffsets = new Map();
         this.sortedGroups.forEach(groupName => {
+            this.groupOffsets.set(groupName, this.renderedChannels.length);
             const channels = this.groupedChannels[groupName];
             const isFavoritesGroup = groupName === 'Favorites';
 
@@ -443,9 +435,8 @@ class ChannelList {
         this.loader.style.opacity = '1';
         let html = '';
 
-        let renderIndex = start; // Keep track of global index for mapping to renderedChannels
-
         for (const groupName of groupsToRender) {
+            let renderIndex = this.groupOffsets.get(groupName);
             const channels = this.groupedChannels[groupName];
             if (channels.length === 0) continue;
 
@@ -600,16 +591,14 @@ class ChannelList {
         });
 
         let html = '';
+        let renderIndex = this.groupOffsets.get(groupName);
         for (const channel of visibleChannels) {
             const rawChannelId = channel.streamId || channel.id;
             const channelHidden = !isFavoritesGroup && this.isHidden('channel', channel.sourceId, rawChannelId);
             const isActive = this.currentChannel?.id === channel.id;
             const isFavorite = this.isFavorite(channel.sourceId, channel.id);
 
-            // Find the matching rendered channel to get its unique IDs
-            const renderedChannel = this.renderedChannels.find(rc =>
-                rc.id === channel.id && rc.sourceId === channel.sourceId && rc._renderGroup === groupName
-            );
+            const renderedChannel = this.renderedChannels[renderIndex++];
             const renderId = renderedChannel?._renderId || '';
             const renderGroup = renderedChannel?._renderGroup || groupName;
 
@@ -695,165 +684,73 @@ class ChannelList {
         }
     }
 
-    /**
-     * Load channels from selected source
-     */
-    async loadChannels() {
-        if (this.isLoading) return;
-        this.isLoading = true;
-        this.currentRenderId = null; // Reset render tracking
-
-        const sourceValue = this.sourceSelect.value;
-        const self = this;
-
-        if (!sourceValue) {
-            // Load from all sources
-            await this.loadAllChannels();
-            this.isLoading = false;
-            return;
-        }
-
-        const [type, id] = sourceValue.split(':');
-
+    // Share the initial request when navigating between Live TV and Guide.
+    async ensureLoaded() {
+        if (this.initialLoad) return this.initialLoad;
+        if (this.channels.length) return;
+        this.initialLoad = this.loadSources().then(() => this.loadChannels());
         try {
-            this.container.innerHTML = '<div class="loading"></div>';
-
-            if (type === 'xtream') {
-                await this.loadXtreamChannels(parseInt(id));
-            } else if (type === 'm3u') {
-                await this.loadM3uChannels(parseInt(id));
-            }
-
-            // Load hidden items and favorites
-            await Promise.all([
-                this.loadHiddenItems(),
-                this.loadFavorites()
-            ]);
-
-            this.render();
-        } catch (err) {
-            console.error('Error loading channels:', err);
-            this.container.innerHTML = `<div class="empty-state"><p>Error loading channels</p><p class="hint">${err.message}</p></div>`;
+            await this.initialLoad;
         } finally {
-            this.isLoading = false;
+            this.initialLoad = null;
         }
     }
 
-    /**
-     * Load channels from all enabled sources
-     */
-    async loadAllChannels() {
-        this.channels = [];
-        this.groups = [];
-
+    async loadChannels() {
+        const selected = this.sourceSelect.value;
+        const sources = this.sources.filter(s => s.enabled && ['xtream', 'm3u'].includes(s.type)
+            && (!selected || selected === `${s.type}:${s.id}`));
+        // Preserve Xtream-first order regardless of network completion order.
+        sources.sort((a, b) => Number(a.type === 'm3u') - Number(b.type === 'm3u'));
+        const request = this.channelRequest = Symbol();
+        this.currentRenderId = null;
+        this.container.innerHTML = '<div class="loading"></div>';
         try {
-            this.container.innerHTML = '<div class="loading"></div>';
-
-            const xtreamSources = this.sources.filter(s => s.type === 'xtream' && s.enabled);
-            const m3uSources = this.sources.filter(s => s.type === 'm3u' && s.enabled);
-            console.log('[ChannelList] loadAllChannels: xtream=', xtreamSources.length, 'm3u=', m3uSources.length);
-
-            for (const source of xtreamSources) {
-                await this.loadXtreamChannels(source.id, true);
-            }
-
-            for (const source of m3uSources) {
-                await this.loadM3uChannels(source.id, true);
-            }
-
-            await Promise.all([
+            const [lists] = await Promise.all([
+                Promise.all(sources.map(source => this.fetchChannels(source))),
                 this.loadHiddenItems(),
                 this.loadFavorites()
             ]);
+            if (request !== this.channelRequest) return;
+            this.channels = lists.flat();
             this.render();
         } catch (err) {
-            console.error('Error loading all channels:', err);
+            if (request !== this.channelRequest) return;
+            console.error('Error loading channels:', err);
+            this.channels = [];
+            this.container.innerHTML = '<div class="empty-state"><p>Error loading channels</p></div>';
         }
     }
 
-    /**
-     * Load Xtream channels
-     */
-    async loadXtreamChannels(sourceId, append = false) {
-        if (!append) {
-            this.channels = [];
-            this.groups = [];
-        }
-
-        const categories = await API.proxy.xtream.liveCategories(sourceId);
-        const streams = await API.proxy.xtream.liveStreams(sourceId);
-
-        // Map categories to groups
-        const categoryGroups = categories.map(cat => ({
-            id: `xtream_${sourceId}_${cat.category_id}`,
-            name: cat.category_name,
-            sourceId,
-            sourceType: 'xtream'
-        }));
-
-        this.groups = this.groups.concat(categoryGroups);
-
-        // Map streams to channels
-        const channelList = streams.map(stream => ({
-            id: `xtream_${sourceId}_${stream.stream_id}`,
-            streamId: stream.stream_id,
-            name: stream.name,
-            tvgId: stream.epg_channel_id,
-            tvgLogo: stream.stream_icon,
-            groupId: `xtream_${sourceId}_${stream.category_id}`,
-            // Use string comparison to handle type mismatches (number vs string category_id)
-            groupTitle: categories.find(c => String(c.category_id) === String(stream.category_id))?.category_name || 'Uncategorized',
-            sourceId,
-            sourceType: 'xtream'
-        }));
-
-        this.channels = this.channels.concat(channelList);
+    async fetchChannels(source) {
+        const [categories, streams] = await Promise.all([
+            API.proxy.xtream.liveCategories(source.id),
+            API.request('GET', `/channels/live?sourceId=${source.id}`)
+        ]);
+        const names = new Map(categories.map(c => [String(c.category_id), c.category_name]));
+        return streams.map(stream => this.toChannel(source, stream, names.get(String(stream.categoryId))));
     }
 
-    /**
-     * Load M3U channels
-     * Now uses unified Xtream-style API endpoints (backend supports both source types)
-     */
-    async loadM3uChannels(sourceId, append = false) {
-        if (!append) {
-            this.channels = [];
-            this.groups = [];
-        }
-
-        const source = await API.sources.getById(sourceId);
-
-        // Use Xtream API endpoints - backend now supports M3U sources too
-        const categories = await API.proxy.xtream.liveCategories(sourceId);
-        const streams = await API.proxy.xtream.liveStreams(sourceId);
-
-        // Map categories to groups (keeping m3u sourceType for downstream compatibility)
-        const m3uGroups = categories.map(cat => ({
-            id: `m3u_${sourceId}_${cat.category_id}`,
-            name: cat.category_name,
-            sourceId,
-            sourceType: 'm3u'
-        }));
-
-        this.groups = this.groups.concat(m3uGroups);
-
-        // Map streams to channels
-        const channelList = streams.map(stream => ({
-            id: `m3u_${sourceId}_${stream.stream_id}`,
-            streamId: stream.stream_id,
+    toChannel(source, stream, groupTitle) {
+        const prefix = `${source.type}_${source.id}_`;
+        const channel = {
+            id: prefix + stream.streamId,
+            streamId: stream.streamId,
             name: stream.name,
-            tvgId: stream.epg_channel_id,
-            tvgLogo: stream.stream_icon,
-            url: stream.stream_url, // M3U has direct URLs
-            program: stream.program || null,
-            zapBeforeStreaming: source?.zapBeforeStreaming || false,
-            zapDelay: source?.zapDelay ?? 1500,
-            groupId: `m3u_${sourceId}_${stream.category_id}`,
-            groupTitle: categories.find(c => String(c.category_id) === String(stream.category_id))?.category_name || 'Uncategorized',
-            sourceId,
-            sourceType: 'm3u'
-        }));
-
-        this.channels = this.channels.concat(channelList);
+            tvgId: stream.tvgId,
+            tvgLogo: stream.tvgLogo,
+            groupId: prefix + stream.categoryId,
+            groupTitle: groupTitle || 'Uncategorized',
+            sourceId: source.id,
+            sourceType: source.type
+        };
+        if (source.type === 'm3u') {
+            channel.url = stream.url;
+            channel.program = stream.program || null;
+            channel.zapBeforeStreaming = source.zapBeforeStreaming || false;
+            channel.zapDelay = source.zapDelay ?? 1500;
+        }
+        return channel;
     }
 
     /**
@@ -861,7 +758,7 @@ class ChannelList {
      */
     async loadHiddenItems() {
         try {
-            const items = await API.channels.getHidden();
+            const items = await API.request('GET', '/channels/hidden?type=live');
             this.hiddenItems = new Set(items.map(i => `${i.item_type}:${i.source_id}:${i.item_id}`));
         } catch (err) {
             console.error('Error loading hidden items:', err);
@@ -881,7 +778,7 @@ class ChannelList {
     async loadFavorites() {
         try {
             // Get all favorites (filtered for channels or legacy items without type)
-            const allFavs = await API.favorites.getAll();
+            const allFavs = await API.favorites.getAll(null, 'channel');
             const channelFavs = allFavs.filter(f => !f.item_type || f.item_type === 'channel');
 
             this.visibleFavorites = new Set(
@@ -1078,8 +975,8 @@ class ChannelList {
     /**
      * Select and play a channel
      */
-    async selectChannel(dataset) {
-        const channel = this.channels.find(c => c.id === dataset.channelId);
+    async selectChannel(dataset, favorite = null) {
+        const channel = this.channels.find(c => c.id === dataset.channelId) || favorite;
         if (!channel) return;
 
         this.currentChannel = channel;
@@ -1098,7 +995,7 @@ class ChannelList {
 
         // If not found in DOM, it might be in a future batch not yet rendered
         // Render batches until we find it or run out
-        if (!activeItem && this.renderedChannels.length > 0) {
+        if (!activeItem && this.currentRenderId && this.renderedChannels.length > 0) {
             let safety = 0;
             while (!activeItem && this.currentBatch * this.batchSize < this.sortedGroups.length && safety < 20) {
                 this.renderNextBatch();
@@ -1160,7 +1057,13 @@ class ChannelList {
             }
         }
 
-        // Get stream URL
+        // A dashboard favorite can be selected before the player settings arrive.
+        const player = window.app?.player;
+        if (!player) return;
+        const generation = player.playbackGeneration;
+        const stillSelected = () => this.currentChannel === channel && player.playbackGeneration === generation;
+        await player.ready;
+        if (!stillSelected()) return;
         let streamUrl;
         if (channel.sourceType === 'xtream') {
             // Get stream format from player settings (server-side) or fallback
@@ -1172,8 +1075,8 @@ class ChannelList {
         }
 
         // Play channel
-        if (window.app?.player) {
-            window.app.player.play(channel, streamUrl);
+        if (stillSelected()) {
+            player.play(channel, streamUrl);
         }
     }
 

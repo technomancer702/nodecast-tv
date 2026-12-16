@@ -6,7 +6,6 @@ class HomePage {
     constructor(app) {
         this.app = app;
         this.container = null; // Will be set in renderLayout
-        this.isLoading = false;
     }
 
     async init() {
@@ -166,27 +165,15 @@ class HomePage {
 
 
     async loadDashboardData() {
-        if (this.isLoading) return;
-        this.isLoading = true;
-
+        this.renderFavoriteChannels();
+        this.renderRecentMovies();
+        this.renderRecentSeries();
+        const container = this.container;
         try {
-            // 0. Load Favorite Channels (first section)
-            await this.renderFavoriteChannels();
-
-            // 1. Load Watch History
             const history = await window.API.request('GET', '/history?limit=12');
-            if (history && Array.isArray(history)) {
-                this.renderHistory(history);
-            }
-
-            // 2. Load Recent Items
-            this.renderRecentMovies();
-            this.renderRecentSeries();
-
+            if (container === this.container && Array.isArray(history)) this.renderHistory(history);
         } catch (err) {
-            console.error('[Dashboard] Error loading data:', err);
-        } finally {
-            this.isLoading = false;
+            console.error('[Dashboard] Error loading history:', err);
         }
     }
 
@@ -196,33 +183,8 @@ class HomePage {
         if (!list || !section) return;
 
         try {
-            // Fetch favorite channels for current user
-            const favorites = await window.API.request('GET', '/favorites?itemType=channel');
-
-            if (!favorites || favorites.length === 0) {
-                list.innerHTML = '<div class="empty-state hint">Add channels to favorites from Live TV</div>';
-                return;
-            }
-
-            // Ensure channel list is loaded to resolve channel details
-            const channelList = this.app.channelList;
-            if (!channelList.channels || channelList.channels.length === 0) {
-                await channelList.loadSources();
-                await channelList.loadChannels();
-            }
-
-            // Match favorites to channel data
-            const channels = [];
-            for (const fav of favorites) {
-                // Find channel in loaded channel list
-                const channel = channelList.channels.find(ch =>
-                    String(ch.sourceId) === String(fav.source_id) &&
-                    (String(ch.id) === String(fav.item_id) || String(ch.streamId) === String(fav.item_id))
-                );
-                if (channel) {
-                    channels.push({ ...channel, favoriteId: fav.id });
-                }
-            }
+            const favorites = await window.API.request('GET', '/channels/favorites');
+            const channels = favorites.map(({ source, stream }) => this.app.channelList.toChannel(source, stream));
 
             if (channels.length === 0) {
                 list.innerHTML = '<div class="empty-state hint">Add channels to favorites from Live TV</div>';
@@ -233,11 +195,11 @@ class HomePage {
             list.innerHTML = channels.map(ch => this.createChannelTile(ch)).join('');
 
             // Attach click handlers
-            list.querySelectorAll('.channel-tile').forEach(tile => {
+            list.querySelectorAll('.channel-tile').forEach((tile, index) => {
                 tile.addEventListener('click', () => {
-                    const channelId = tile.dataset.channelId;
-                    const sourceId = tile.dataset.sourceId;
-                    this.playChannel(channelId, sourceId);
+                    const channel = channels[index];
+                    this.app.navigateTo('live');
+                    this.app.channelList.selectChannel({ channelId: channel.id }, channel);
                 });
             });
 
@@ -263,31 +225,6 @@ class HomePage {
                 <div class="tile-name" title="${name}">${name}</div>
             </div>
         `;
-    }
-
-    playChannel(channelId, sourceId) {
-        // Navigate to Live TV and select the channel
-        this.app.navigateTo('live');
-
-        // Small delay to ensure page is ready
-        setTimeout(() => {
-            const channelList = this.app.channelList;
-            if (channelList) {
-                // Find and select the channel
-                const channel = channelList.channels.find(ch =>
-                    String(ch.id) === String(channelId) && String(ch.sourceId) === String(sourceId)
-                );
-                if (channel) {
-                    channelList.selectChannel({
-                        channelId: channel.id,
-                        sourceId: channel.sourceId,
-                        sourceType: channel.sourceType,
-                        streamId: channel.streamId || '',
-                        url: channel.url || ''
-                    });
-                }
-            }
-        }, 100);
     }
 
     renderHistory(items) {

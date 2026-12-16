@@ -9,6 +9,7 @@ router.use((req, res, next) => {
     next();
 });
 const { sources } = require('../db');
+const sendCatalog = require('../services/catalogResponse');
 const { getDb } = require('../db/sqlite'); // Import SQLite
 const xtreamApi = require('../services/xtreamApi');
 const epgParser = require('../services/epgParser');
@@ -328,18 +329,23 @@ router.get('/epg/:sourceId', async (req, res) => {
         const sourceId = parseInt(req.params.sourceId);
         const db = getDb();
 
-        // Time window: 24 hours ago to 24 hours from now
-        // This prevents returning millions of rows and crashing the server/browser
-        const windowStart = Date.now() - (24 * 60 * 60 * 1000); // -24 hours
-        const windowEnd = Date.now() + (24 * 60 * 60 * 1000);   // +24 hours
+        const now = Date.now();
+        // Live TV only needs the current titles and coverage until its next refresh.
+        // The player can request the full schedule for just the selected channel.
+        const live = req.query.view === 'now';
+        const channel = typeof req.query.channel === 'string' && req.query.channel;
+        const day = 24 * 60 * 60 * 1000;
+        const windowStart = live ? now : now - day;
+        const windowEnd = live ? now + 5 * 60 * 1000 : now + day;
 
-        // Fetch programs within the time window
-        let programsQuery = `
-            SELECT channel_id as channelId, start_time, end_time, title, description, data 
-            FROM epg_programs 
+        const programsQuery = `
+            SELECT channel_id as channelId, start_time, end_time, title, description
+            FROM epg_programs ${channel ? 'INDEXED BY idx_epg_channel_time' : ''}
             WHERE source_id = ? AND end_time > ? AND start_time < ?
+            ${channel ? 'AND channel_id = ?' : ''}
         `;
         const params = [sourceId, windowStart, windowEnd];
+        if (channel) params.push(channel);
 
         const programs = db.prepare(programsQuery).all(...params);
 
@@ -351,14 +357,13 @@ router.get('/epg/:sourceId', async (req, res) => {
             description: p.description
         }));
 
-        // Fetch EPG channels from playlist_items (type='epg_channel')
-
+        if (channel) return res.json({ programmes: formattedPrograms });
 
         let epgChannels = [];
 
         // Try getting stored channels first
         const storedChannels = db.prepare(`
-            SELECT item_id as id, name, stream_icon as icon, data 
+            SELECT item_id as id, name ${live ? '' : ', stream_icon as icon, data'}
             FROM playlist_items 
             WHERE source_id = ? AND type = 'epg_channel'
         `).all(sourceId);
@@ -374,7 +379,7 @@ router.get('/epg/:sourceId', async (req, res) => {
             }));
         }
 
-        res.json({
+        sendCatalog(req, res, {
             channels: epgChannels,
             programmes: formattedPrograms
         });

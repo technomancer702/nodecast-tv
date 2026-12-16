@@ -1,6 +1,49 @@
 const express = require('express');
 const router = express.Router();
-const { getDb } = require('../db/sqlite');
+const { getDb, favorites } = require('../db/sqlite');
+const { sources } = require('../db');
+const sendCatalog = require('../services/catalogResponse');
+
+// Keep provider metadata and duplicate cover art out of the Live TV payload.
+// Existing M3U imports store the playback URL in the provider JSON.
+const liveFields = `
+    SELECT item_id AS streamId, name, stream_icon AS tvgLogo, category_id AS categoryId,
+           COALESCE(NULLIF(json_extract(data, '$.epg_channel_id'), ''), json_extract(data, '$.tvgId')) AS tvgId,
+           COALESCE(stream_url, json_extract(data, '$.stream_url')) AS url,
+           COALESCE(program, json_extract(data, '$.program')) AS program
+    FROM playlist_items WHERE type = 'live' AND is_hidden = 0 AND source_id = ?`;
+
+router.get('/live', (req, res) => {
+    const sourceId = Number(req.query.sourceId);
+    if (!Number.isSafeInteger(sourceId)) return res.status(400).json({ error: 'Source ID required' });
+    sendCatalog(req, res, getDb().prepare(liveFields).all(sourceId));
+});
+
+// Resolve only the signed-in user's favorites, in saved order, by playlist primary key.
+router.get('/favorites', async (req, res, next) => {
+    try {
+        const items = favorites.getAll(req.user.id, null, 'channel');
+        if (!items.length) return res.json([]);
+        const enabled = new Map((await sources.getAll())
+            .filter(s => s.enabled && (s.type === 'xtream' || s.type === 'm3u'))
+            .map(s => [s.id, s]));
+        const lookup = getDb().prepare(liveFields + ' AND id = ?');
+        const channels = [];
+        for (const item of items) {
+            const source = enabled.get(item.source_id);
+            if (!source) continue;
+            // Older clients stored the raw stream ID.
+            const prefix = `${source.type}_${source.id}_`;
+            const streamId = item.item_id.startsWith(prefix) ? item.item_id.slice(prefix.length) : item.item_id;
+            const stream = lookup.get(source.id, `${source.id}:${streamId}`);
+            if (stream) channels.push({
+                stream, source: { id: source.id, type: source.type,
+                    zapBeforeStreaming: source.zapBeforeStreaming, zapDelay: source.zapDelay }
+            });
+        }
+        res.json(channels);
+    } catch (error) { next(error); }
+});
 
 // Helper to map API item types to DB types and tables
 function mapItemType(apiType) {
@@ -31,6 +74,11 @@ router.get('/hidden', async (req, res) => {
         // Query Categories
         let catQuery = `SELECT source_id, category_id, type FROM categories WHERE is_hidden = 1`;
         let itemQuery = `SELECT source_id, item_id, type FROM playlist_items WHERE is_hidden = 1`;
+
+        if (req.query.type === 'live') {
+            catQuery += " AND type = 'live'";
+            itemQuery += " AND type = 'live'";
+        }
 
         const params = [];
         if (sourceId) {
