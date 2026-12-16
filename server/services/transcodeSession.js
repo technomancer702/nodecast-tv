@@ -83,6 +83,7 @@ class TranscodeSession extends EventEmitter {
         this.retired = false;
         this.stopping = false;
         this.startTask = null;
+        this.cancelProbeWait = null;
         this.restartTimer = null;
         this.restartCount = 0;
         this.dir = path.join(CACHE_DIR, this.id);
@@ -129,6 +130,19 @@ class TranscodeSession extends EventEmitter {
     async startProcess() {
         this.status = 'starting';
         await fs.mkdir(this.dir, { recursive: true });
+        if (!this.retired && this.options.videoMode !== 'copy' && ['auto', 'qsv'].includes(this.options.hwEncoder)
+            && !hwDetect.getCapabilities()) {
+            // Cleanup must be able to release this session without cancelling
+            // the shared hardware probe or holding up other viewers.
+            const retired = new Promise(resolve => { this.cancelProbeWait = resolve; });
+            try {
+                await Promise.race([hwDetect.detect(this.options.ffmpegPath), retired]);
+            } catch (err) {
+                console.warn('Hardware detection failed:', err.message);
+            } finally {
+                this.cancelProbeWait = null;
+            }
+        }
         if (this.retired) throw leaseError('Playback session was retired');
         const child = spawn(this.options.ffmpegPath, this.buildFFmpegArgs(), { cwd: this.dir, windowsHide: true });
         this.process = child;
@@ -188,7 +202,6 @@ class TranscodeSession extends EventEmitter {
      * Build FFmpeg arguments for HLS output with optional GPU encoding
      */
     buildFFmpegArgs() {
-        const segmentPattern = path.join(this.dir, 'seg%04d.m4s');
         const videoMode = this.options.videoMode || 'encode';
 
         // Resolve 'auto' encoder to detected hardware, fallback to software
@@ -257,6 +270,11 @@ class TranscodeSession extends EventEmitter {
             }
         } else {
             this.addVideoEncoderArgs(args, encoder);
+            // The HLS muxer cuts on keyframes. A default 250-frame GOP at 15 fps
+            // otherwise takes longer than the entire live playlist startup timeout.
+            if (this.options.isLive) {
+                args.push('-force_key_frames', `expr:gte(t,n_forced*${SEGMENT_DURATION})`);
+            }
         }
 
         // Audio: Apply mix preset
@@ -597,14 +615,16 @@ class TranscodeSession extends EventEmitter {
      */
     async waitForPlaylist(timeoutMs = 10000) {
         const startTime = Date.now();
-        while (Date.now() - startTime < timeoutMs) {
+        while (true) {
             if (this.retired || this.status === 'error') return false;
             if (await this.isPlaylistReady()) {
                 return true;
             }
-            await new Promise(resolve => setTimeout(resolve, 200));
+            // FFmpeg may have written the playlist while the event loop was busy.
+            const remaining = timeoutMs - (Date.now() - startTime);
+            if (remaining <= 0) return false;
+            await new Promise(resolve => setTimeout(resolve, Math.min(200, remaining)));
         }
-        return false;
     }
 
     /**
@@ -679,6 +699,7 @@ class TranscodeSession extends EventEmitter {
      */
     async cleanup() {
         this.retired = true;
+        this.cancelProbeWait?.();
         clearTimeout(this.restartTimer);
         if (this.startTask) await this.startTask.catch(() => {});
         await this.stop();
