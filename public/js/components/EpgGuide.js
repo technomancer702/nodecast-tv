@@ -246,6 +246,18 @@ class EpgGuide {
             throw new Error('Failed to load EPG data from any source');
         }
 
+        // The same guide often arrives from more than one source, for example an
+        // Xtream account's XMLTV next to a standalone EPG source for the same
+        // channels. Keep one copy per channel and time slot so the grid does not
+        // draw every programme twice.
+        const seenSlots = new Set();
+        this.programmes = this.programmes.filter(p => {
+            const slot = `${p.channelId}|${p.start}|${p.stop}`;
+            if (seenSlots.has(slot)) return false;
+            seenSlots.add(slot);
+            return true;
+        });
+
         // Build secondary indexes for faster lookup
         this.channelMap = new Map();
         // Index by ID
