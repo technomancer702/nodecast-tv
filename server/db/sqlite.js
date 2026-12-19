@@ -32,7 +32,7 @@ function initSchema() {
     // Categories (Groups)
     db.exec(`
         CREATE TABLE IF NOT EXISTS categories (
-            id TEXT PRIMARY KEY, -- Composite key: sourceId:categoryId
+            id TEXT PRIMARY KEY, -- Composite key: sourceId:type:categoryId
             source_id INTEGER NOT NULL,
             category_id TEXT NOT NULL,
             type TEXT NOT NULL, -- 'live', 'movie', 'series'
@@ -47,7 +47,7 @@ function initSchema() {
     // Playlist Items (Channels, Movies, Series, Episodes)
     db.exec(`
         CREATE TABLE IF NOT EXISTS playlist_items (
-            id TEXT PRIMARY KEY, -- Composite key: sourceId:itemId
+            id TEXT PRIMARY KEY, -- Composite key: sourceId:type:itemId
             source_id INTEGER NOT NULL,
             item_id TEXT NOT NULL, -- Original ID from provider
             type TEXT NOT NULL, -- 'live', 'movie', 'series', 'episode'
@@ -152,7 +152,37 @@ function initSchema() {
         // Column already exists, ignore
     }
 
+    migrateTypeScopedIds();
+
     console.log('[SQLite] Schema initialized');
+}
+
+/**
+ * Migration: scope item and category ids by type.
+ * Xtream hands out live, movie and series ids from independent ranges, so the
+ * old `sourceId:itemId` key let a movie overwrite a live channel with the same
+ * id (#172). Rows still using the old key are renamed to `sourceId:type:id`;
+ * rows already migrated no longer match, so this runs once per database.
+ */
+function migrateTypeScopedIds() {
+    const migrate = db.transaction(() => {
+        const items = db.prepare(`
+            UPDATE OR IGNORE playlist_items
+            SET id = source_id || ':' || type || ':' || item_id
+            WHERE type IN ('live', 'movie', 'series')
+              AND id = source_id || ':' || item_id
+        `).run().changes;
+        const categories = db.prepare(`
+            UPDATE OR IGNORE categories
+            SET id = source_id || ':' || type || ':' || category_id
+            WHERE id = source_id || ':' || category_id
+        `).run().changes;
+        return { items, categories };
+    });
+    const { items, categories } = migrate();
+    if (items > 0 || categories > 0) {
+        console.log(`[SQLite] Migrated ${items} items and ${categories} categories to type-scoped ids`);
+    }
 }
 
 // ============================================================
