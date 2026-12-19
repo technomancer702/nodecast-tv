@@ -242,7 +242,7 @@ class SyncService {
             for (const cat of batch) {
                 const catId = cat.category_id; // standard xtream field
                 const name = cat.category_name;
-                const id = `${sourceId}:${catId}`;
+                const id = `${sourceId}:${type}:${catId}`;
                 stmt.run(id, sourceId, String(catId), type, name, cat.parent_id || null, JSON.stringify(cat));
             }
         });
@@ -322,7 +322,8 @@ class SyncService {
                     added = item.last_modified;
                 }
 
-                const id = `${sourceId}:${itemId}`;
+                // Scope by type: Xtream live, movie and series ids can overlap (#172)
+                const id = `${sourceId}:${type}:${itemId}`;
                 syncedIds.add(id);
 
                 stmt.run(
