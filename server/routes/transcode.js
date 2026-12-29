@@ -34,11 +34,14 @@ transcodeSession.startCleanupInterval();
  * Body: { url: string, seekOffset?: number }
  */
 router.post('/session', startupLimit, async (req, res) => {
-    const { url, seekOffset, videoMode, videoCodec, audioCodec, audioChannels, videoHeight, playbackLeaseId, requestSequence, isLive, program } = req.body;
+    const { url, seekOffset, videoMode, videoCodec, audioCodec, audioChannels, audioTrack, videoHeight, playbackLeaseId, requestSequence, isLive, program } = req.body;
     let programNumber;
     try { programNumber = parseProgram(program); } catch (error) { return res.status(400).json({ error: error.message }); }
     const normalizedSeek = Number(seekOffset ?? 0);
     if (!Number.isFinite(normalizedSeek) || normalizedSeek < 0) return res.status(400).json({ error: "Invalid seek offset" });
+    if (audioTrack != null && (!Number.isSafeInteger(audioTrack) || audioTrack < 0 || isLive === true)) {
+        return res.status(400).json({ error: 'Invalid VOD audio track' });
+    }
     let session = null, disconnected = false;
     res.once("close", () => {
         if (!res.writableEnded) {
@@ -55,6 +58,11 @@ router.post('/session', startupLimit, async (req, res) => {
     const ffmpegPath = req.app.locals.ffmpegPath || 'ffmpeg';
     const settings = await db.settings.get();
     const userAgent = db.getUserAgent(settings);
+    const dualAudio = req.body.dualAudio === true && !isLive && !programNumber &&
+        (audioTrack == null || audioTrack === 0 || audioTrack === 1) &&
+        videoMode === 'copy' && videoCodec === 'h264' && audioCodec === 'aac' && audioChannels === 2 &&
+        ['auto', 'passthrough'].includes(settings.audioMixPreset || 'auto') &&
+        /\.mkv$/i.test(new URL(url).pathname);
 
     try {
         session = await transcodeSession.createSession(url, {
@@ -75,6 +83,7 @@ router.post('/session', startupLimit, async (req, res) => {
             videoCodec: videoCodec, // 'h264', 'hevc', etc.
             audioCodec: audioCodec, // 'aac', 'ac3', etc.
             audioChannels: audioChannels, // number of channels (2=stereo)
+            audioTrack, dualAudio,
             videoHeight: videoHeight, // source height from probe; used to cap max-resolution in JS
             program: programNumber
         });
@@ -94,6 +103,7 @@ router.post('/session', startupLimit, async (req, res) => {
         res.json({
             sessionId: session.id,
             playlistUrl: `/api/transcode/${session.id}/stream.m3u8`,
+            dualAudio,
             status: session.status
         });
 
@@ -122,7 +132,7 @@ router.post('/lease/heartbeat', (req, res) => {
  * Get HLS playlist for a session
  * GET /api/transcode/:sessionId/stream.m3u8
  */
-router.get('/:sessionId/stream.m3u8', async (req, res) => {
+router.get(['/:sessionId/stream.m3u8', '/:sessionId/media0.m3u8', '/:sessionId/media1.m3u8'], async (req, res) => {
     const { sessionId } = req.params;
     const session = transcodeSession.getSession(sessionId, req.user.id);
 
@@ -130,7 +140,7 @@ router.get('/:sessionId/stream.m3u8', async (req, res) => {
         return res.status(404).json({ error: 'Session not found' });
     }
 
-    const playlist = await session.getPlaylist();
+    const playlist = await session.getPlaylist(req.path.split('/').pop());
     if (!playlist) {
         return res.status(404).json({ error: 'Playlist not ready' });
     }

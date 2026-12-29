@@ -234,12 +234,15 @@ class TranscodeSession extends EventEmitter {
         // Map streams
         // Only map video/audio from the program: mapping the whole program pulls in
         // DVB teletext/subtitle streams, which can't be encoded to HLS and kill FFmpeg
+        // An explicit choice is required. The legacy default is optional for silent video.
+        const audioTrack = this.options.audioTrack ?? (this.options.dualAudio ? 0 : '0?');
         if (this.options.program) {
             args.push('-map', `0:p:${this.options.program}:v:0`);
-            args.push('-map', `0:p:${this.options.program}:a:0?`);
+            args.push('-map', `0:p:${this.options.program}:a:${audioTrack}`);
         } else {
             args.push('-map', '0:v:0');
-            args.push('-map', '0:a:0?');
+            args.push('-map', `0:a:${audioTrack}`);
+            if (this.options.dualAudio) args.push('-map', `0:a:${1 - audioTrack}`);
         }
 
         // Add video encoder and filters based on selected encoder OR copy
@@ -297,15 +300,17 @@ class TranscodeSession extends EventEmitter {
             );
         }
 
-        // HLS output options
+        // Keep the requested track embedded for startup. The other AAC track uses
+        // the same input and timestamps, without a second video or provider session.
+        if (this.options.dualAudio) args.push('-var_stream_map', 'v:0,a:0 a:1');
         args.push(
             '-f', 'hls',
             '-hls_time', String(SEGMENT_DURATION),
             '-hls_list_size', this.options.isLive ? '6' : '0',
             '-hls_flags', this.options.isLive ? 'independent_segments+append_list+delete_segments+omit_endlist' : 'independent_segments+append_list',
             '-hls_segment_type', 'mpegts',
-            '-hls_segment_filename', path.join(this.dir, 'seg%04d.ts'),
-            this.playlistPath
+            '-hls_segment_filename', path.join(this.dir, this.options.dualAudio ? 'seg%v_%04d.ts' : 'seg%04d.ts'),
+            this.options.dualAudio ? path.join(this.dir, 'media%v.m3u8') : this.playlistPath
         );
 
         return args;
@@ -583,6 +588,12 @@ class TranscodeSession extends EventEmitter {
      */
     async isPlaylistReady() {
         try {
+            if (this.options.dualAudio) {
+                for (const name of ['media0.m3u8', 'media1.m3u8']) {
+                    if (!(await this.getPlaylist(name))?.includes('.ts')) return false;
+                }
+                return true;
+            }
             await fs.access(this.playlistPath);
             const content = await fs.readFile(this.playlistPath, 'utf8');
             // Check if playlist has at least one segment
@@ -610,11 +621,25 @@ class TranscodeSession extends EventEmitter {
     /**
      * Get the HLS playlist content
      */
-    async getPlaylist() {
+    async getPlaylist(name = 'stream.m3u8') {
         if (this.retired || this.status === 'error') return null;
         this.touch();
+        let filename = this.playlistPath;
+        if (this.options.dualAudio && name === 'stream.m3u8') {
+            const selected = this.options.audioTrack ?? 0;
+            const lines = ['#EXTM3U', '#EXT-X-VERSION:3'];
+            for (const index of [0, 1]) {
+                const source = selected === index ? 'DEFAULT=YES' : 'DEFAULT=NO,URI="media1.m3u8"';
+                lines.push(`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Track ${index}",AUTOSELECT=YES,${source}`);
+            }
+            return [...lines, '#EXT-X-STREAM-INF:BANDWIDTH=8000000,AUDIO="audio"', 'media0.m3u8', ''].join('\n');
+        }
+        if (name !== 'stream.m3u8') {
+            if (!this.options.dualAudio || !/^media[01]\.m3u8$/.test(name)) return null;
+            filename = path.join(this.dir, name);
+        }
         try {
-            return await fs.readFile(this.playlistPath, 'utf8');
+            return await fs.readFile(filename, 'utf8');
         } catch (err) {
             return null;
         }
@@ -625,7 +650,8 @@ class TranscodeSession extends EventEmitter {
      */
     async getSegment(segmentName) {
         this.touch();
-        if (!/^seg[0-9]+\.ts$/.test(segmentName)) return null;
+        const pattern = this.options.dualAudio ? /^seg[01]_\d+\.ts$/ : /^seg\d+\.ts$/;
+        if (!pattern.test(segmentName)) return null;
         const segmentPath = path.join(this.dir, segmentName);
         try {
             await fs.access(segmentPath);

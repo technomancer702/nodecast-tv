@@ -4125,6 +4125,18 @@ kbd {
   z-index: 100;
 }
 
+#watch-overflow-menu {
+  width: min(20rem, 100vw - 3rem);
+  min-width: 0;
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
+}
+
+#watch-overflow-menu .source-select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
 .overflow-menu-item {
   display: flex;
   align-items: center;
