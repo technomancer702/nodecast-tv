@@ -46,6 +46,7 @@ function probeStream(url, ffprobePath, userAgent = null, timeout = 15000, signal
             '-show_streams',
             '-show_programs',
             '-show_format',
+            '-show_chapters',
             '-protocol_whitelist', FFMPEG_PROTOCOL_WHITELIST,
             '-probesize', '5000000',
             '-analyzeduration', '5000000',
@@ -86,7 +87,8 @@ function analyzeProbeResult(probeResult, url, program = null) {
     const format = probeResult.format || {};
 
     const videoStream = streams.find(s => s.codec_type === 'video');
-    const audioStream = streams.find(s => s.codec_type === 'audio');
+    const audioStreams = streams.filter(s => s.codec_type === 'audio');
+    const audioStream = audioStreams[0];
 
     const videoCodec = videoStream?.codec_name?.toLowerCase() || 'unknown';
     const audioCodec = audioStream?.codec_name?.toLowerCase() || 'unknown';
@@ -134,8 +136,16 @@ function analyzeProbeResult(probeResult, url, program = null) {
         audio: audioCodec,
         duration: Number.isFinite(Number(format.duration)) && Number(format.duration) > 0
             ? Number(format.duration) : 0,
-        audioCodecs: streams.filter(s => s.codec_type === 'audio')
-            .map(s => s.codec_name?.toLowerCase() || 'unknown'),
+        audioCodecs: audioStreams.map(s => s.codec_name?.toLowerCase() || 'unknown'),
+        // FFmpeg's a:N selector uses the audio ordinal within the selected input/program.
+        audioTracks: audioStreams.map((stream, index) => ({
+            index,
+            codec: stream.codec_name?.toLowerCase() || 'unknown',
+            channels: stream.channels || 0,
+            language: stream.tags?.language || '',
+            title: stream.tags?.title || '',
+            default: stream.disposition?.default === 1,
+        })),
         width: videoStream?.width || 0,
         height: videoStream?.height || 0,
         audioChannels: audioStream?.channels || 0, // For Smart Audio Copy
@@ -143,6 +153,12 @@ function analyzeProbeResult(probeResult, url, program = null) {
         compatible: compatible,
         needsRemux: needsRemux,
         needsTranscode: needsTranscode,
+        chapters: (Array.isArray(probeResult.chapters) ? probeResult.chapters : []).slice(0, 256)
+            .filter(c => typeof c?.tags?.title === 'string' && c.tags.title.trim() &&
+                c.start_time != null && c.end_time != null && String(c.start_time).trim() &&
+                Number.isFinite(Number(c.end_time)) && Number(c.start_time) >= 0 &&
+                Number(c.end_time) > Number(c.start_time))
+            .map(c => ({ start: Number(c.start_time), end: Number(c.end_time), title: c.tags.title.trim().slice(0, 100) })),
         subtitles: subtitles
     };
 }

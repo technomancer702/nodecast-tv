@@ -30,6 +30,9 @@ class WatchPage {
         this.muteBtn = document.getElementById('watch-mute');
         this.volumeSlider = document.getElementById('watch-volume');
         this.fullscreenBtn = document.getElementById('watch-fullscreen');
+        this.overflowMenu = document.getElementById('watch-overflow-menu');
+        this.audioMenu = document.getElementById('watch-audio-menu');
+        this.audioSelect = document.getElementById('watch-audio-track');
         this.progressSlider = document.getElementById('watch-progress');
         this.timeCurrent = document.getElementById('watch-time-current');
         this.timeTotal = document.getElementById('watch-time-total');
@@ -64,6 +67,7 @@ class WatchPage {
         this.captionsBtn = document.getElementById('watch-captions-btn');
         this.captionsMenu = document.getElementById('watch-captions-menu');
         this.captionsList = document.getElementById('watch-captions-list');
+        this.captionsSelect = document.getElementById('watch-subtitles-select');
 
         // Transcode Status
         this.transcodeStatusEx = document.getElementById('watch-transcode-status');
@@ -98,6 +102,8 @@ class WatchPage {
     }
 
     init() {
+        if (window.PlaybackCues && document.getElementById('watch-cue')) this.cues = new window.PlaybackCues(this);
+
         // iOS Safari: detect and compensate for floating bottom toolbar
         const updateIosUiBottom = () => {
             let uiBottom = 0;
@@ -147,11 +153,28 @@ class WatchPage {
 
         // Overflow Menu
         const overflowBtn = document.getElementById('watch-overflow');
-        const overflowMenu = document.getElementById('watch-overflow-menu');
+        const overflowMenu = this.overflowMenu;
+        const closeOverflowMenu = () => {
+            overflowMenu?.classList.add('hidden');
+            this.cues?.refresh();
+            this.startOverlayTimer();
+        };
 
         overflowBtn?.addEventListener('click', (e) => {
             e.stopPropagation();
             overflowMenu?.classList.toggle('hidden');
+            this.cues?.refresh();
+            this.showOverlay();
+            if (overflowMenu && !overflowMenu.classList.contains('hidden')) {
+                this.closeCaptionsMenu();
+                this.updateCaptionsTracks();
+                this.probeAudioOnDemand();
+            }
+        });
+
+        this.audioSelect?.addEventListener('change', (event) => this.selectAudioTrack(Number(event.currentTarget.value)));
+        ['addtrack', 'removetrack', 'change'].forEach(event => {
+            this.video?.audioTracks?.addEventListener?.(event, () => this.updateAudioMenu());
         });
 
         // Copy Stream URL
@@ -159,24 +182,39 @@ class WatchPage {
         copyUrlBtn?.addEventListener('click', (e) => {
             e.stopPropagation();
             this.copyStreamUrl();
-            overflowMenu?.classList.add('hidden');
+            closeOverflowMenu();
         });
 
         // Close overflow menu when clicking outside
         document.addEventListener('click', (e) => {
             if (overflowMenu && !overflowMenu.classList.contains('hidden') &&
                 !overflowMenu.contains(e.target) && e.target !== overflowBtn) {
-                overflowMenu.classList.add('hidden');
+                closeOverflowMenu();
             }
         });
 
         // Progress bar
+        // A held range input must stay visible until release. Hiding it can
+        // commit the seek early and turn pointerup into a click on the video.
+        const finishScrub = () => {
+            if (!this.progressScrubbing) return;
+            this.progressScrubbing = false;
+            this.startOverlayTimer();
+        };
+        this.progressSlider?.addEventListener('pointerdown', event => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            this.progressScrubbing = true;
+            this.showOverlay();
+        });
+        for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
+            this.progressSlider?.addEventListener(event, finishScrub);
+        }
         this.progressSlider?.addEventListener('input', e => {
             this.progressScrubbing = true;
             this.timeCurrent.textContent = this.formatTime(this.getPlaybackDuration() * Number(e.target.value) / 100);
         });
         this.progressSlider?.addEventListener('change', e => {
-            this.progressScrubbing = false;
+            finishScrub();
             this.seek(e.target.value);
         });
 
@@ -217,7 +255,9 @@ class WatchPage {
         // Captions toggle
         this.captionsBtn?.addEventListener('click', (e) => {
             e.stopPropagation();
+            closeOverflowMenu();
             this.toggleCaptionsMenu();
+            this.cues?.refresh();
         });
 
         // Close captions menu when clicking outside
@@ -249,7 +289,7 @@ class WatchPage {
         this.content = content;
         this.contentType = content.type;
         this.seriesInfo = content.seriesInfo || null;
-        this.currentSeason = content.currentSeason || null;
+        this.currentSeason = content.currentSeason ?? null;
         this.currentEpisode = content.currentEpisode || null;
         this.resumeTime = content.resumeTime || 0;
         this.containerExtension = content.containerExtension || 'mp4';
@@ -339,10 +379,14 @@ class WatchPage {
             this.currentSessionId = session.sessionId;
             this.playbackTimeOffset = Number(sessionOptions.seekOffset) || 0;
             this.resumeTime = 0;
+            if (sessionOptions.dualAudio) sessionOptions.dualAudio = session.dualAudio === true;
             this.currentTranscodeOptions = sessionOptions;
             return session.playlistUrl;
         } catch (error) {
             if (error.name !== 'AbortError' && generation === this.playbackGeneration) {
+                if (sessionOptions.dualAudio) {
+                    return this.startTranscodeSession(url, { ...sessionOptions, dualAudio: false });
+                }
                 this.stopTranscodeSession();
                 console.error('Unable to start playback:', error.message);
                 this.updateTranscodeStatus('error', 'Unable to start playback');
@@ -409,6 +453,7 @@ class WatchPage {
         // Stop any existing playback
         const knownDuration = this.sourceDuration;
         this.stop();
+        this.cues?.begin();
         this.setSourceDuration(VodDuration.firstValid(VodDuration.fromContent(this.content || {}), knownDuration));
         const playbackGeneration = this.playbackGeneration;
         const program = this.content?.program ?? this.content?.data?.program ?? null;
@@ -428,6 +473,10 @@ class WatchPage {
         if (this.playbackGeneration !== playbackGeneration) return;
         // Detect stream type
         const looksLikeHls = url.includes('.m3u8') || url.includes('m3u8');
+        this.inputIsHls = looksLikeHls;
+        const userAgent = settings.userAgentPreset === 'custom' ? settings.userAgentCustom : settings.userAgentPreset;
+        const probeOptions = { program, userAgent: userAgent || '' };
+        this.audioProbeOptions = probeOptions;
         const isRawTs = url.includes('.ts') && !url.includes('.m3u8');
         const isDirectVideo = url.includes('.mp4') || url.includes('.mkv') || url.includes('.avi');
 
@@ -435,11 +484,10 @@ class WatchPage {
         if (settings.autoTranscode) {
             console.log('[WatchPage] Auto Transcode enabled. Probing stream...');
             try {
-                const ua = settings.userAgentPreset === 'custom' ? settings.userAgentCustom : settings.userAgentPreset;
-                const info = await (this.playbackProbe ||= new PlaybackProbe(fetch)).read(url, { program, userAgent: ua || '' });
+                const info = await (this.playbackProbe ||= new PlaybackProbe(fetch)).read(url, probeOptions);
                 if (this.playbackGeneration !== playbackGeneration) return;
                 probeInfo = info;
-                this.getCaptionTracks().setProbe(info, url);
+                this.rememberTrackProbe(info, url);
                 this.setSourceDuration(info.duration);
                 console.log(`[WatchPage] Probe result: video=${info.video}, audio=${info.audio}, ${info.width}x${info.height}, compatible=${info.compatible}`);
 
@@ -461,6 +509,9 @@ class WatchPage {
                     const playlistUrl = await this.startTranscodeSession(url, {
                         program,
                         videoMode,
+                        dualAudio: !program && this.containerExtension === 'mkv' && videoMode === 'copy' &&
+                            info.video === 'h264' && info.audioTracks?.length === 2 &&
+                            info.audioTracks.every(track => track.codec === 'aac' && track.channels === 2),
                         seekOffset: this.resumeTime, // Ensure seekOffset is passed
                         videoCodec: info.video,
                         audioCodec: info.audio,
@@ -512,11 +563,10 @@ class WatchPage {
             // Probe to get video codec for HEVC tag handling
             let videoCodec = 'unknown';
             try {
-                const ua = settings.userAgentPreset === 'custom' ? settings.userAgentCustom : settings.userAgentPreset;
-                const info = await (this.playbackProbe ||= new PlaybackProbe(fetch)).read(url, { program, userAgent: ua || '' });
+                const info = await (this.playbackProbe ||= new PlaybackProbe(fetch)).read(url, probeOptions);
                 if (this.playbackGeneration !== playbackGeneration) return;
                 videoCodec = info.video;
-                this.getCaptionTracks().setProbe(info, url);
+                this.rememberTrackProbe(info, url);
             } catch (e) { if (e.name === 'AbortError') return; console.warn('Probe failed for force audio, assuming h264'); }
 
             if (this.playbackGeneration !== playbackGeneration) return;
@@ -538,8 +588,7 @@ class WatchPage {
             this.updateTranscodeStatus('remuxing', settings.forceRemux ? 'Remux (Force)' : 'Remux (Program)');
             if (!probeInfo) {
                 try {
-                    const ua = settings.userAgentPreset === 'custom' ? settings.userAgentCustom : settings.userAgentPreset;
-                    probeInfo = await (this.playbackProbe ||= new PlaybackProbe(fetch)).read(url, { program, userAgent: ua || '' });
+                    probeInfo = await (this.playbackProbe ||= new PlaybackProbe(fetch)).read(url, probeOptions);
                 } catch (error) {
                     if (error.name === 'AbortError') return;
                     console.warn('[WatchPage] Remux probe failed:', error.message);
@@ -576,7 +625,7 @@ class WatchPage {
 
     /** Start a seekable VOD session without re-encoding compatible video. */
     async playRemuxSession(url, info, program, generation) {
-        this.getCaptionTracks().setProbe(info, url);
+        this.rememberTrackProbe(info, url);
         const playlist = await this.startTranscodeSession(url, {
             program, videoMode: 'copy', seekOffset: this.resumeTime,
             videoCodec: info?.video, audioCodec: info?.audio,
@@ -587,7 +636,7 @@ class WatchPage {
         this.setVolumeFromStorage();
     }
 
-    playHls(url) {
+    playHls(url, { autoplay = true, startPosition = 0, retryEarlier = null } = {}) {
         if (this.hls) {
             this.captionTracks?.captureRemoteSelection();
             this.hls.destroy();
@@ -596,23 +645,65 @@ class WatchPage {
         this.hls = new Hls({
             maxBufferLength: 30,
             maxMaxBufferLength: 60,
+            ...(this.currentSessionId ? { startPosition } : {}),
             startLevel: -1,
             enableWorker: true,
             renderTextTracksNatively: false,
         });
 
         const hls = this.hls, generation = this.playbackGeneration;
+        const embeddedTrack = this.currentSessionId && this.currentTranscodeOptions?.dualAudio
+            ? (this.currentTranscodeOptions.audioTrack ?? 0) : null;
         this.audioRecovery?.dispose();
         this.audioRecovery = new HlsAudioRecovery(hls, this.video, Hls.Events,
             () => this.hls === hls && this.playbackGeneration === generation,
             { beforeRecovery: () => this.getCaptionTracks().prepareMediaRecovery() });
         this.getCaptionTracks().setTimeOffset(this.currentSessionId ? this.playbackTimeOffset : 0);
         this.getCaptionTracks().bindHls(hls, Hls.Events);
+        if (embeddedTrack !== null && Hls.Events.AUDIO_TRACK_SWITCHED && Hls.Events.BUFFER_FLUSHING) {
+            // On the first switch away from muxed audio, HLS.js can retain
+            // samples from the old language before and after the playhead.
+            // Flush only audio when the new rendition is ready to append.
+            hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_, data) => {
+                if (this.hls !== hls || this.playbackGeneration !== generation) return;
+                if (hls.audioTracks?.[data.id]?.url) {
+                    hls.trigger(Hls.Events.BUFFER_FLUSHING, { startOffset: 0, endOffset: Infinity, type: 'audio' });
+                }
+            });
+        }
+        for (const event of [Hls.Events.AUDIO_TRACKS_UPDATED, Hls.Events.AUDIO_TRACK_SWITCHED]) {
+            if (event) hls.on(event, () => { if (this.hls === hls) this.updateAudioMenu(); });
+        }
+        if (startPosition > 0 && Hls.Events.BUFFER_APPENDED) {
+            // A copy can start with audio only. A paused element cannot advance
+            // across that gap by itself, so seek once to a decodable frame.
+            const positionVideo = () => {
+                if (this.hls !== hls || this.playbackGeneration !== generation) return;
+                const ranges = this.video.buffered;
+                for (let i = 0; i < ranges.length; i++) {
+                    if (ranges.end(i) <= startPosition) continue;
+                    hls.off(Hls.Events.BUFFER_APPENDED, positionVideo);
+                    if (retryEarlier && ranges.start(i) > startPosition + 0.25) {
+                        // A long GOP left the requested frame before the first buffered video.
+                        queueMicrotask(() => {
+                            if (this.hls === hls && this.playbackGeneration === generation) retryEarlier();
+                        });
+                        return;
+                    }
+                    const target = Math.max(startPosition, ranges.start(i));
+                    if (this.video.currentTime < target) this.video.currentTime = target;
+                    return;
+                }
+            };
+            hls.on(Hls.Events.BUFFER_APPENDED, positionVideo);
+        }
         this.hls.loadSource(url);
         this.hls.attachMedia(this.video);
 
         this.hls.on(Hls.Events.MANIFEST_PARSED, () => {
             if (this.hls !== hls || this.playbackGeneration !== generation) return;
+            this.updateAudioMenu();
+            if (!autoplay) return;
             this.video.play().catch(e => {
                 if (e.name !== 'AbortError') console.error('[WatchPage] Autoplay error:', e);
             });
@@ -629,6 +720,20 @@ class WatchPage {
 
         this.hls.on(Hls.Events.ERROR, (event, data) => {
             if (this.hls !== hls || this.playbackGeneration !== generation) return;
+            const audioFailure = data.context?.type === 'audioTrack' || data.frag?.type === 'audio';
+            if (data.fatal && audioFailure && embeddedTrack !== null) {
+                // HLS stops loading on fatal errors. Resume the embedded stream once
+                // its error handlers finish, without requesting a new provider session.
+                queueMicrotask(() => {
+                    if (this.hls !== hls || this.playbackGeneration !== generation) return;
+                    this.currentTranscodeOptions.audioTrack = embeddedTrack;
+                    hls.audioTrack = embeddedTrack;
+                    hls.startLoad(this.video.currentTime);
+                    this.updateAudioMenu();
+                    this.updateTranscodeStatus('error', 'Audio switch failed. Previous track restored.');
+                });
+                return;
+            }
             const mediaError = data.type === Hls.ErrorTypes.MEDIA_ERROR;
             const needsRecovery = mediaError && (data.fatal || ['bufferAppendError', 'bufferAppendingError', 'fragParsingError'].includes(data.details));
             if (needsRecovery && this.audioRecovery.requestRecovery('media error')) return;
@@ -638,7 +743,7 @@ class WatchPage {
                 // Note: Transcoded streams are local, so no CORS issues usually
                 if (!url.startsWith('/api/') && (data.type === Hls.ErrorTypes.NETWORK_ERROR)) {
                     console.log('[WatchPage] Retrying via proxy...');
-                    this.playHls(`/api/proxy/stream?url=${encodeURIComponent(this.currentUrl)}`);
+                    this.playHls(`/api/proxy/stream?url=${encodeURIComponent(this.currentUrl)}`, { autoplay });
                 } else {
                     this.hls.destroy();
                     this.stopTranscodeSession();
@@ -659,17 +764,24 @@ class WatchPage {
     }
 
     stop() {
+        this.cues?.stop();
+        // Ignore a pending seek before clearing its flags and changing the playback generation.
+        this.stopHistoryTracking();
+        this.saveProgress({ final: true });
+        this.pendingReplacement = null;
         this.playbackProbe?.cancel();
         this.playbackGeneration = (this.playbackGeneration || 0) + 1;
         this.audioRecovery?.dispose();
         this.audioRecovery = null;
-        // Stop history tracking and save final progress
-        this.stopHistoryTracking();
-        this.saveProgress();
         this.sourceDuration = 0;
         this.durationReady = false;
         this.pendingSeekProgress = null;
         this.progressScrubbing = false;
+        this.audioProbeInfo = null;
+        this.audioProbeOptions = null;
+        this.audioProbePending = false;
+        this.audioSwitching = false;
+        this.currentTranscodeOptions = null;
         if (this.timeTotal) {
             this.timeTotal.textContent = '';
             this.timeTotal.classList.add('hidden');
@@ -692,6 +804,8 @@ class WatchPage {
         }
         this.getCaptionTracks().reset();
         this.closeCaptionsMenu();
+        this.audioMenu?.classList.add('hidden');
+        this.overflowMenu?.classList.add('hidden');
         if (this.video) {
             this.video.pause();
             this.video.src = '';
@@ -725,21 +839,226 @@ class WatchPage {
         return relative + (this.currentSessionId ? this.playbackTimeOffset || 0 : 0);
     }
 
+    isFileRewindOrMultiAudio(target) {
+        const file = this.containerExtension === 'mkv' || /\.(?:mkv|mp4)(?:[?#]|$)/i.test(this.currentUrl);
+        return file && (target < this.getCurrentPlaybackTime() || this.audioProbeInfo?.audioTracks?.length > 1);
+    }
+
     async seekToContentTime(requestedTime) {
-        if (!this.video) return;
+        if (!this.video || this.audioSwitching) return;
         const duration = this.getPlaybackDuration();
         if (!duration || !Number.isFinite(requestedTime)) return;
         const target = Math.max(0, Math.min(requestedTime, Math.max(0, duration - 0.25)));
         if (!this.currentSessionId) { this.video.currentTime = target; return; }
+        // Chrome briefly reports HAVE_METADATA during a seek. A second press
+        // may still land in buffered media belonging to this same session.
+        const relative = target - this.playbackTimeOffset;
+        const video = this.video, ranges = video.buffered;
+        const tracks = this.currentTranscodeOptions;
+        const file = this.isFileRewindOrMultiAudio(target);
+        if (this.hls && (tracks?.dualAudio || tracks?.audioTrack != null || file) && !Number.isFinite(this.pendingSeekProgress) &&
+            !video.error && (video.readyState >= 2 || (video.readyState === 1 && video.seeking))) {
+            for (let i = 0; i < (ranges?.length || 0); i++) {
+                const start = ranges.start(i);
+                const atStart = i === 0 && relative === 0 && start < 0.1;
+                if ((relative >= start || atStart) && relative < ranges.end(i) - 0.25) {
+                    video.currentTime = Math.max(relative, start);
+                    return;
+                }
+            }
+            // Changing language can flush earlier audio while the local HLS
+            // playlist still holds the segments. Let HLS reload those in place.
+            if (this.currentTranscodeOptions?.dualAudio && ranges?.length && relative >= 0 &&
+                relative < video.currentTime && video.currentTime - relative <= 31 &&
+                this.hls.levels?.[this.hls.loadLevel]?.details?.fragments?.some(f =>
+                    !f.gap && (relative >= f.start || (relative === 0 && f.start < 0.1)) && relative < f.start + f.duration)) {
+                video.currentTime = relative;
+                return;
+            }
+        }
+        // The first replacement pauses the element while the new session is negotiated.
+        const autoplay = this.pendingReplacement?.autoplay ?? !this.video.paused;
+        await this.replacePlaybackSession(target, this.currentTranscodeOptions, { autoplay });
+    }
+
+    async replacePlaybackSession(target, options, { autoplay = true, restoreOptions = null, extended = false } = {}) {
         const generation = this.playbackGeneration;
+        const keepDirect = restoreOptions && !this.currentSessionId && !this.hls;
+        const file = this.isFileRewindOrMultiAudio(target);
+        const attempt = this.pendingReplacement = { autoplay };
         this.pendingSeekProgress = target;
+        this.updateAudioMenu();
         this.captionTracks?.captureRemoteSelection();
         this.hls?.destroy();
         this.hls = null;
         this.video.pause();
         this.showLoading();
-        const playlist = await this.startTranscodeSession(this.currentUrl, { ...this.currentTranscodeOptions, seekOffset: target });
-        if (playlist && generation === this.playbackGeneration) this.playHls(playlist);
+        // A copied stream may only be decodable at the next keyframe. Start
+        // one segment earlier, then allow one wider window for long GOPs.
+        const copyAudio = options.videoMode === 'copy' && (extended || restoreOptions || options.audioTrack != null || file);
+        const startPosition = copyAudio ? Math.min(extended ? 24 : 4, target) : 0;
+        const seekOffset = target - startPosition;
+        const playReplacement = (url, selected, fallback = null) => {
+            const retryEarlier = copyAudio && !extended && seekOffset > 0
+                ? () => this.replacePlaybackSession(target, selected, { autoplay, restoreOptions: fallback, extended: true })
+                : null;
+            this.playHls(url, { autoplay, startPosition, retryEarlier });
+        };
+        const playlist = await this.startTranscodeSession(this.currentUrl, { ...options, seekOffset });
+        if (generation !== this.playbackGeneration || this.pendingReplacement !== attempt) return false;
+        if (playlist) {
+            this.pendingReplacement = null;
+            playReplacement(playlist, options, restoreOptions);
+            return true;
+        }
+        if (keepDirect) {
+            // The original element is still attached. A second conversion would
+            // fail for the same reason and unnecessarily interrupt direct playback.
+            this.pendingReplacement = null;
+            this.pendingSeekProgress = null;
+            this.hideLoading();
+            this.updateTranscodeStatus('error', 'Audio switch failed. Original audio kept.');
+            if (autoplay) {
+                try { await this.video.play(); }
+                catch (error) {
+                    if (error.name !== 'AbortError' && generation === this.playbackGeneration) {
+                        this.centerPlayBtn?.classList.add('show');
+                    }
+                }
+            }
+            return false;
+        }
+        if (restoreOptions) {
+            this.hideLoading();
+            this.showLoading();
+            const restored = await this.startTranscodeSession(this.currentUrl, { ...restoreOptions, seekOffset });
+            if (generation !== this.playbackGeneration || this.pendingReplacement !== attempt) return false;
+            if (restored) {
+                playReplacement(restored, restoreOptions);
+                this.updateTranscodeStatus('error', 'Audio switch failed. Previous track restored.');
+                this.pendingReplacement = null;
+                return false;
+            }
+        }
+        this.pendingSeekProgress = null;
+        this.pendingReplacement = null;
+        this.updateAudioMenu();
+        return false;
+    }
+
+    rememberTrackProbe(info, url, mediaReady = false) {
+        this.audioProbeInfo = info?.error ? null : info;
+        this.cues?.refresh();
+        this.getCaptionTracks().setProbe(info, url, mediaReady);
+        this.updateAudioMenu();
+    }
+
+    async probeAudioOnDemand() {
+        const directHls = this.inputIsHls && !this.currentSessionId;
+        if (directHls || this.audioProbeInfo || this.audioProbePending || !this.audioProbeOptions ||
+            this.video.readyState < 1 || this.video.audioTracks?.length > 1) return;
+        const generation = this.playbackGeneration;
+        this.audioProbePending = true;
+        try {
+            const info = await (this.playbackProbe ||= new PlaybackProbe(fetch)).read(this.currentUrl, this.audioProbeOptions);
+            if (generation === this.playbackGeneration) this.rememberTrackProbe(info, this.currentUrl, true);
+        } catch (error) {
+            if (error.name !== 'AbortError') console.warn('[WatchPage] Unable to inspect audio tracks');
+        } finally {
+            if (generation === this.playbackGeneration) this.audioProbePending = false;
+        }
+    }
+
+    getAudioChoices() {
+        if (this.currentSessionId && this.currentTranscodeOptions?.dualAudio) {
+            return { tracks: this.audioProbeInfo?.audioTracks || [],
+                selected: this.currentTranscodeOptions.audioTrack ?? 0, mode: 'dual' };
+        }
+        if (!this.currentSessionId && this.hls?.audioTracks?.length > 1) {
+            const tracks = this.hls.audioTracks.map(track => ({ title: track.name, language: track.lang }));
+            return { tracks, selected: this.hls.audioTrack, mode: 'hls' };
+        }
+        const nativeTracks = !this.currentSessionId && !this.hls ? Array.from(this.video?.audioTracks || []) : [];
+        if (nativeTracks.length > 1) {
+            const tracks = nativeTracks.map(track => ({ title: track.label, language: track.language }));
+            return { tracks, selected: nativeTracks.findIndex(track => track.enabled), mode: 'native' };
+        }
+        const canSwitchFile = this.currentSessionId || (!this.inputIsHls && typeof Hls !== 'undefined' && Hls.isSupported());
+        const tracks = canSwitchFile ? this.audioProbeInfo?.audioTracks || [] : [];
+        const selected = this.currentSessionId ? this.currentTranscodeOptions?.audioTrack ?? 0 : Math.max(0, tracks.findIndex(track => track.default));
+        return { tracks, selected, mode: 'session' };
+    }
+
+    updateAudioMenu() {
+        if (!this.audioMenu || !this.audioSelect) return;
+        const { tracks, selected, mode } = this.getAudioChoices();
+        this.audioMenu.classList.toggle('hidden', tracks.length < 2);
+        if (tracks.length < 2) return;
+        const languages = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'language' }) : null;
+        const labels = tracks.map((track, index) => {
+            if (!track.language || track.language.toLowerCase() === 'und') return track.title || `Track ${index + 1}`;
+            let language = track.language;
+            try { language = languages?.of(language) || language; } catch { /* Keep the supplied tag. */ }
+            if (!track.title) return language;
+            return track.title.toLowerCase().includes(language.toLowerCase()) ? track.title : `${language} (${track.title})`;
+        });
+        this.audioSelect.replaceChildren(...labels.map((label, index) => {
+            const option = document.createElement('option');
+            option.value = index;
+            option.textContent = labels.indexOf(label) === labels.lastIndexOf(label) ? label : `${label} (Track ${index + 1})`;
+            return option;
+        }));
+        this.audioSelect.selectedIndex = selected;
+        this.audioSelect.disabled = this.audioSwitching || Number.isFinite(this.pendingSeekProgress) ||
+            (mode === 'dual' && this.hls?.audioTracks?.length !== 2);
+    }
+
+    async selectAudioTrack(index) {
+        if (this.audioSwitching || Number.isFinite(this.pendingSeekProgress)) return;
+        const { tracks, selected, mode } = this.getAudioChoices();
+        const track = tracks[index];
+        if (!track || index === selected) return;
+        if (mode === 'dual') {
+            if (this.hls?.audioTracks?.length !== 2) return;
+            this.hls.audioTrack = index;
+            this.currentTranscodeOptions.audioTrack = index;
+            this.updateTranscodeStatus('transcoding', 'Transcoding (Audio)');
+            this.updateAudioMenu();
+            return;
+        }
+        if (mode === 'hls') { this.hls.audioTrack = index; return; }
+        if (mode === 'native') {
+            Array.from(this.video.audioTracks).forEach((audio, ordinal) => { audio.enabled = ordinal === index; });
+            return;
+        }
+
+        const generation = this.playbackGeneration;
+        const oldTrack = tracks[selected];
+        const info = this.audioProbeInfo;
+        const previous = this.currentSessionId ? this.currentTranscodeOptions : {
+            program: this.audioProbeOptions?.program,
+            videoMode: info.video === 'h264' ? 'copy' : 'encode',
+            videoCodec: info.video, videoHeight: info.height,
+            audioTrack: oldTrack.index, audioCodec: oldTrack.codec, audioChannels: oldTrack.channels,
+        };
+        const options = { ...previous, audioTrack: track.index, audioCodec: track.codec, audioChannels: track.channels };
+        const autoplay = !this.video.paused;
+        const target = this.getCurrentPlaybackTime();
+        const wasUpscaling = this.transcodeStatusEx?.classList.contains('upscaling');
+        this.audioSwitching = true;
+        this.updateTranscodeStatus('transcoding', 'Switching audio…');
+        try {
+            const switched = await this.replacePlaybackSession(target, options, { autoplay, restoreOptions: previous });
+            if (switched) {
+                this.updateTranscodeStatus(wasUpscaling ? 'upscaling' : 'transcoding',
+                    wasUpscaling ? 'Upscaling' : options.videoMode === 'copy' ? 'Transcoding (Audio)' : 'Transcoding (Video)');
+            }
+        } finally {
+            if (generation === this.playbackGeneration) {
+                this.audioSwitching = false;
+                this.updateAudioMenu();
+            }
+        }
     }
 
     toggleMute() {
@@ -850,6 +1169,7 @@ class WatchPage {
         if (!this.video) return;
         this.updateDurationDisplay();
         const currentTime = this.getCurrentPlaybackTime(), duration = this.getPlaybackDuration();
+        this.cues?.update(currentTime, duration);
         if (!this.progressScrubbing) {
             this.progressSlider.value = duration > 0 ? Math.min(100, currentTime / duration * 100) : 0;
             this.timeCurrent.textContent = this.formatTime(currentTime);
@@ -880,6 +1200,8 @@ class WatchPage {
 
     onMetadataLoaded() {
         this.pendingSeekProgress = null;
+        this.updateAudioMenu();
+        if (this.overflowMenu && !this.overflowMenu.classList.contains('hidden')) this.probeAudioOnDemand();
         this.durationReady = true;
         if (!this.currentSessionId) this.setSourceDuration(this.video?.duration);
         else this.updateDurationDisplay();
@@ -925,6 +1247,7 @@ class WatchPage {
     }
 
     onEnded() {
+        this.saveProgress({ final: true });
         // For series, show next episode panel if not already showing and auto-play is enabled
         const autoPlayEnabled = this.app?.player?.settings?.autoPlayNextEpisode;
         if (autoPlayEnabled && this.contentType === 'series' && this.seriesInfo && !this.nextEpisodeShowing) {
@@ -985,8 +1308,11 @@ class WatchPage {
     }
 
     closeCaptionsMenu() {
+        const wasOpen = this.captionsMenuOpen;
         this.captionsMenu?.classList.add('hidden');
         this.captionsMenuOpen = false;
+        // A paused video will not send a timeupdate after an outside click.
+        if (wasOpen) this.cues?.refresh();
     }
 
     getCaptionTracks() {
@@ -997,8 +1323,10 @@ class WatchPage {
     }
 
     updateCaptionsTracks() {
-        if (!this.captionsList || !this.video) return;
-        this.getCaptionTracks().render(this.captionsList, () => this.closeCaptionsMenu());
+        if (!this.video || (!this.captionsList && !this.captionsSelect)) return;
+        const captions = this.getCaptionTracks();
+        if (this.captionsList) captions.render(this.captionsList, () => this.closeCaptionsMenu());
+        if (this.captionsSelect) captions.renderSelect(this.captionsSelect);
     }
 
     // === Overlay Auto-Hide ===
@@ -1010,6 +1338,8 @@ class WatchPage {
     }
 
     hideOverlay() {
+        if (this.progressScrubbing) return;
+        if (this.overflowMenu && !this.overflowMenu.classList.contains('hidden')) return;
         if (!this.video?.paused) {
             this.overlay?.classList.add('hidden');
             this.overlayVisible = false;
@@ -1028,8 +1358,8 @@ class WatchPage {
         const watchPage = document.getElementById('page-watch');
         if (!watchPage?.classList.contains('active')) return;
 
-        // Don't handle if typing in input
-        if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+        // Preserve native keyboard behavior in form controls.
+        if (e.target.closest?.('.watched-toggle, #watch-cue, #watch-overflow-menu') || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
 
         switch (e.key) {
             case ' ':
@@ -1246,7 +1576,7 @@ class WatchPage {
                             <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/>
                         </svg>
                         <span class="watch-season-name">Season ${seasonNum}</span>
-                        <span class="watch-season-count">${episodes.length} episodes</span>
+                        <span class="watch-season-count watched-count"></span>
                     </div>
                     <div class="watch-episode-list">
                         ${episodes.map(ep => {
@@ -1269,6 +1599,10 @@ class WatchPage {
             `;
         }).join('');
 
+        if (window.Watched) {
+            window.Watched.episodes(this.seasonsContainer, this.content?.sourceId);
+            window.Watched.load(this.historySave);
+        }
         // Season header toggle
         this.seasonsContainer.querySelectorAll('.watch-season-header').forEach(header => {
             header.addEventListener('click', () => {
@@ -1309,6 +1643,7 @@ class WatchPage {
                     seriesInfo: this.seriesInfo,
                     currentSeason: seasonNum,
                     currentEpisode: episodeNum,
+                    containerExtension: container,
                     duration: VodDuration.fromContent(episode || {})
                 }, result.url);
             }
@@ -1401,6 +1736,7 @@ class WatchPage {
                     seriesInfo: this.seriesInfo,
                     currentSeason: nextEp.seasonNum,
                     currentEpisode: nextEp.episode_num,
+                    containerExtension: container,
                     duration: VodDuration.fromContent(nextEp)
                 }, result.url);
             }
@@ -1455,14 +1791,22 @@ class WatchPage {
         }
     }
 
-    async saveProgress() {
-        if (!this.content || !this.video || !this.video.src || this.video.paused) return;
+    saveProgress({ final = false } = {}) {
+        if (!this.content || !this.video?.src || (this.video.paused && !final)) return;
+        if (this.pendingReplacement || Number.isFinite(this.pendingSeekProgress) ||
+            this.video.seeking || this.video.error || (final && !this.video.ended && this.video.readyState < 2)) return;
 
         const progress = Math.floor(this.getCurrentPlaybackTime());
         const duration = Math.floor(this.getPlaybackDuration());
 
-        if (isNaN(progress) || isNaN(duration) || duration <= 0) return;
+        if (!Number.isFinite(progress) || !Number.isFinite(duration) || duration <= 0 || progress <= 0) return;
 
+        // Calling stop twice must not replace an in-flight save with an empty one.
+        this.historySave = this.persistProgress(progress, duration);
+        return this.historySave;
+    }
+
+    async persistProgress(progress, duration) {
         try {
             const data = {
                 title: this.content.title || 'Unknown Title',
@@ -1476,14 +1820,19 @@ class WatchPage {
                 currentEpisode: this.currentEpisode || null
             };
 
-            await window.API.request('POST', '/history', {
-                id: this.content.id,
-                type: this.content.type === 'movie' ? 'movie' : 'episode',
-                sourceId: this.content.sourceId,
+            const generation = this.playbackGeneration;
+            const { id, sourceId } = this.content;
+            const type = this.content.type === 'movie' ? 'movie' : 'episode';
+            const revision = window.Watched?.revision?.(sourceId, type, id);
+            const result = await window.API.request('POST', '/history', {
+                id, type, sourceId,
                 progress,
                 duration,
                 data
             });
+            if (result?.watched && generation === this.playbackGeneration) {
+                window.Watched?.record(sourceId, type, id, revision);
+            }
         } catch (err) {
             console.warn('[History] Failed to save progress:', err);
         }

@@ -10,7 +10,7 @@
   <title>nodecast-tv | IPTV Player</title>
   <meta name="description" content="Stream live TV, movies, and series with EPG support">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="css/main.css?v=2.2.7">
+  <link rel="stylesheet" href="css/main.css?v=2.2.8-3">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@800&display=swap"
@@ -333,6 +333,11 @@
               <input type="text" id="movies-search" placeholder="Search movies..." class="search-input">
               <button type="button" class="search-clear" title="Clear search">&times;</button>
             </div>
+            <select id="movies-watch-filter" class="source-select" aria-label="Filter by watch status">
+              <option value="">All movies</option>
+              <option value="unwatched">Unwatched</option>
+              <option value="watched">Watched</option>
+            </select>
             <button id="movies-favorites-btn" class="btn btn-icon btn-ghost" title="Show Favorites Only">
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="icon">
                 <path
@@ -934,6 +939,22 @@
                     </svg>
                   </button>
                   <div class="player-overflow-menu hidden" id="watch-overflow-menu">
+                    <label class="overflow-menu-item hidden" id="watch-audio-menu" for="watch-audio-track">
+                      Audio track
+                      <select class="source-select" id="watch-audio-track"></select>
+                    </label>
+                    <label class="overflow-menu-item" for="watch-subtitles-select">
+                      Subtitles
+                      <select class="source-select" id="watch-subtitles-select" disabled>
+                        <option>No subtitles</option>
+                      </select>
+                    </label>
+                    <button type="button" class="overflow-menu-item" hidden id="watch-intro-edit">Set intro start</button>
+                    <button type="button" class="overflow-menu-item" hidden id="watch-intro-clear">Remove saved intro</button>
+                    <button type="button" class="overflow-menu-item" hidden id="watch-intro-learn" aria-pressed="false"
+                      title="Compares audio in this tab during playback. Suggestions may appear from the third episode.">
+                      Learn from audio <span>Off</span>
+                    </button>
                     <button class="overflow-menu-item" id="watch-copy-url">
                       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="icon">
                         <path
@@ -955,6 +976,20 @@
             </div>
           </div>
 
+          <div id="watch-cue" hidden>
+            <button type="button" id="watch-cue-action">
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                <path d="M5 5v14l11-7zM18 5h2v14h-2z"/>
+              </svg>
+              <span id="watch-cue-label"></span>
+            </button>
+            <button type="button" id="watch-cue-dismiss" aria-label="Dismiss">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M6 6l12 12M6 18L18 6"/>
+              </svg>
+            </button>
+          </div>
+          <div id="watch-cue-status" role="status" hidden></div>
           <!-- Next Episode Panel -->
           <div class="watch-next-episode hidden" id="watch-next-episode">
             <div class="next-info">
@@ -1156,10 +1191,13 @@
 
   <!-- JavaScript -->
   <script src="/js/icons.js"></script>
-  <script src="/js/api.js?v=auth-3"></script>
+  <script src="/js/api.js?v=auth-4"></script>
+  <script src="/js/components/Watched.js?v=1"></script>
+  <script src="/js/components/IntroMatch.js?v=1"></script>
+  <script src="/js/components/PlaybackCues.js?v=1"></script>
   <script src="/js/components/PlaybackSessions.js?v=1"></script>
   <script src="/js/components/VodDuration.js?v=1"></script>
-  <script src="/js/components/CaptionTracks.js?v=4"></script>
+  <script src="/js/components/CaptionTracks.js?v=5"></script>
   <script src="/js/components/HlsAudioRecovery.js?v=1"></script>
   <script src="/js/components/PlaybackProbe.js?v=2"></script>
   <script src="/js/components/PlayerFullscreen.js?v=1"></script>
@@ -1167,13 +1205,13 @@
   <script src="/js/components/ChannelList.js?v=4"></script>
   <script src="/js/components/SourceManager.js?v=3"></script>
   <script src="/js/components/EpgGuide.js?v=2"></script>
-  <script src="/js/pages/HomePage.js?v=2"></script>
+  <script src="/js/pages/HomePage.js?v=3"></script>
   <script src="/js/pages/LivePage.js?v=3"></script>
   <script src="/js/pages/Guide.js?v=2"></script>
-  <script src="/js/pages/MoviesPage.js?v=4"></script>
-  <script src="/js/pages/SeriesPage.js?v=1"></script>
+  <script src="/js/pages/MoviesPage.js?v=5"></script>
+  <script src="/js/pages/SeriesPage.js?v=3"></script>
   <script src="/js/pages/Settings.js?v=4"></script>
-  <script src="/js/pages/WatchPage.js?v=10"></script>
+  <script src="/js/pages/WatchPage.js?v=13"></script>
   <script src="/js/app.js?v=5"></script>
 
 </body>

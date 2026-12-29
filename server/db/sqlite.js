@@ -18,6 +18,17 @@ function getDb() {
     if (!db) {
         console.log('[SQLite] Opening database at', dbPath);
         db = new Database(dbPath);
+        // Older rows may have a source only in the saved snapshot. SQLite
+        // calls this only for a missing source_id, never for current rows.
+        db.function('legacy_history_source', { deterministic: true }, snapshot => {
+            try {
+                const id = JSON.parse(snapshot)?.sourceId;
+                if (typeof id !== 'number' && !(typeof id === 'string' && /^\d+$/.test(id))) return null;
+                return Number.isSafeInteger(Number(id)) && Number(id) > 0 ? Number(id) : null;
+            } catch {
+                return null;
+            }
+        });
         // Optimize performance
         db.pragma('journal_mode = WAL');
         db.pragma('synchronous = NORMAL');
@@ -135,6 +146,18 @@ function initSchema() {
         );
         CREATE INDEX IF NOT EXISTS idx_history_user_updated ON watch_history(user_id, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_history_user_item ON watch_history(user_id, item_id);
+    `);
+
+    // Per-profile completion flags, independent of resume positions.
+    db.exec(`
+        CREATE TABLE IF NOT EXISTS watched_items (
+            user_id INTEGER NOT NULL,
+            source_id INTEGER NOT NULL,
+            item_type TEXT NOT NULL CHECK (item_type IN ('movie','episode')),
+            item_id TEXT NOT NULL,
+            watched INTEGER NOT NULL CHECK (watched IN (0,1)),
+            PRIMARY KEY (user_id, source_id, item_type, item_id)
+        );
     `);
 
     // Migration: Add source_id column if missing (for existing databases)

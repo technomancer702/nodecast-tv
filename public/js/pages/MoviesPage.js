@@ -51,6 +51,9 @@ class MoviesPage {
             }
         }, { rootMargin: '200px' });
 
+        this.watchFilter = document.getElementById('movies-watch-filter');
+        this.watchFilter?.addEventListener('change', () => this.filterAndRender());
+
         // Favorites filter toggle
         const favBtn = document.getElementById('movies-favorites-btn');
         favBtn?.addEventListener('click', () => {
@@ -66,13 +69,14 @@ class MoviesPage {
             await this.loadSources();
         }
 
-        // Load favorites
-        await this.loadFavorites();
+        await Promise.all([this.loadFavorites(), window.Watched?.load(this.app.pages?.watch?.historySave)]);
 
         // Load movies if empty
         if (this.movies.length === 0) {
             await this.loadCategories();
             await this.loadMovies();
+        } else if (this.watchFilter?.value) {
+            this.filterAndRender();
         }
     }
 
@@ -220,7 +224,9 @@ class MoviesPage {
     filterAndRender() {
         const searchTerm = this.searchInput?.value?.toLowerCase() || '';
 
+        const filter = this.watchFilter?.value;
         this.filteredMovies = this.movies.filter(m => {
+            if (filter && window.Watched.has(m.sourceId, 'movie', m.stream_id) !== (filter === 'watched')) return false;
             // Filter by favorites if enabled
             if (this.showFavoritesOnly) {
                 const favKey = `${m.sourceId}:${m.stream_id}`;
@@ -235,6 +241,7 @@ class MoviesPage {
         console.log(`[Movies] Displaying ${this.filteredMovies.length} of ${this.movies.length} movies`);
 
         this.currentBatch = 0;
+        this.observer.disconnect();
         this.container.innerHTML = '';
 
         if (this.filteredMovies.length === 0) {
@@ -305,6 +312,12 @@ class MoviesPage {
             `;
 
             // Card click plays movie, but not if clicking favorite button
+            if (window.Watched) {
+                card.querySelector('.movie-poster').append(window.Watched.button(
+                    movie.sourceId, 'movie', movie.stream_id, movie.name, () => {
+                        if (this.watchFilter?.value) this.filterAndRender();
+                    }));
+            }
             card.addEventListener('click', (e) => {
                 if (e.target.closest('.favorite-btn')) {
                     const btn = e.target.closest('.favorite-btn');

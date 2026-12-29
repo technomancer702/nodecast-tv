@@ -6,16 +6,18 @@ class CaptionTracks {
         this.hls = null;
         this.probe = null;
         this.remoteTracks = [];
+        this.remoteSelection = null;
         this.timeOffset = 0;
         this.remoteCueTimes = new WeakMap();
         this.hlsTracks = new Map();
         this.retired = new Set();
         this.generation = 0;
         this.selectionRevision = 0;
-        this.video.textTracks?.addEventListener('change', onChange);
+        const refreshSelection = () => { this.applyRemoteSelection(); onChange(); };
+        this.video.textTracks?.addEventListener('change', refreshSelection);
         this.video.textTracks?.addEventListener('addtrack', onChange);
         this.video.textTracks?.addEventListener('removetrack', onChange);
-        this.video.addEventListener?.('loadedmetadata', onChange);
+        this.video.addEventListener?.('loadedmetadata', refreshSelection);
     }
 
     static isCaption(track) {
@@ -50,14 +52,18 @@ class CaptionTracks {
         this.generation++;
         this.hls = null;
         this.probe = null;
-        this.pendingRemoteSelection = null;
+        this.remoteSelection = null;
         this.timeOffset = 0;
         this.retireNativeTracks();
         this.onChange();
     }
 
-    setProbe(info, url) {
+    setProbe(info, url, mediaReady = false) {
         this.probe = { subtitles: info?.subtitles || [], url };
+        // A probe started from the menu may finish after the native or HLS setup.
+        if (!mediaReady || (this.hls && (!this.manifestReady || this.manifestHasSubtitles))) return;
+        if (!this.choices().length) this.addRemoteTracks();
+        this.onChange();
     }
 
     setTimeOffset(offset) {
@@ -83,7 +89,8 @@ class CaptionTracks {
             cues: Array.from(entry.element.track.cues || []), mode: entry.element.track.mode }));
         const hasRemoteTracks = this.remoteTracks.length > 0;
         if (!hasRemoteTracks && !tracks.length) return;
-        const selected = this.remoteTracks.findIndex(element => element.track.mode === 'showing');
+        this.captureRemoteSelection();
+        const selected = this.remoteSelection;
         const generation = this.generation, revision = this.selectionRevision;
         return () => {
             if (this.generation !== generation) return;
@@ -94,11 +101,9 @@ class CaptionTracks {
                 if (this.selectionRevision === revision) entry.element.track.mode = mode;
             }
             if (hasRemoteTracks) {
-                const remoteSelection = this.selectionRevision === revision ? selected :
-                    this.remoteTracks.findIndex(element => element.track.mode === 'showing');
+                if (this.selectionRevision === revision) this.remoteSelection = selected;
                 this.removeRemoteTracks();
                 this.addRemoteTracks();
-                if (remoteSelection >= 0 && this.remoteTracks[remoteSelection]) this.remoteTracks[remoteSelection].track.mode = 'showing';
             }
             this.onChange();
         };
@@ -125,18 +130,53 @@ class CaptionTracks {
             this.remoteTracks.push(element);
             this.video.appendChild(element);
         }
-        const selected = this.remoteTracks[this.pendingRemoteSelection];
-        this.pendingRemoteSelection = null;
-        if (selected) selected.track.mode = 'showing';
+        this.applyRemoteSelection();
+    }
+
+    applyRemoteSelection() {
+        if (this.remoteSelection === null) return;
+        // Media replacement can restore additional tracks with the same language.
+        this.remoteTracks.forEach(({ track }, index) => {
+            const mode = index === this.remoteSelection ? 'showing' : 'disabled';
+            if (track.mode !== mode) track.mode = mode;
+        });
     }
 
     captureRemoteSelection() {
-        this.pendingRemoteSelection = this.remoteTracks.findIndex(element => element.track.mode === 'showing');
+        if (this.remoteSelection === null && this.remoteTracks.length) {
+            this.remoteSelection = this.remoteTracks.findIndex(element => element.track.mode === 'showing');
+        }
+    }
+
+    // Native TextTrack order can differ from FFprobe's subtitle stream order.
+    // Preserve a unique match and leave ambiguous language variants disabled.
+    matchNativeCaption(track) {
+        const language = value => {
+            if (!value || value === 'und') return '';
+            try { return new Intl.Locale(value.replace(/_/g, '-')).language; }
+            catch { return value.toLowerCase(); }
+        };
+        const lang = language(track.language);
+        const title = track.label?.trim().toLowerCase();
+        const names = [], languages = [];
+        this.probe.subtitles.forEach((subtitle, index) => {
+            const candidate = language(subtitle.language);
+            if (lang && candidate && lang !== candidate) return;
+            if (title && title === subtitle.title?.trim().toLowerCase()) names.push(index);
+            if (lang && candidate === lang) languages.push(index);
+        });
+        if (names.length === 1) return names[0];
+        return languages.length === 1 ? languages[0] : -1;
     }
 
     bindHls(hls, events) {
-        const selected = this.remoteTracks.findIndex(element => element.track.mode === 'showing');
-        if (selected >= 0) this.pendingRemoteSelection = selected;
+        this.captureRemoteSelection();
+        if (!this.hls && this.probe?.subtitles.length) {
+            const native = Array.from(this.video.textTracks || []).find(track =>
+                CaptionTracks.isCaption(track) && track.mode === 'showing' &&
+                !this.remoteTracks.some(element => element.track === track));
+            if (native) this.remoteSelection = this.matchNativeCaption(native);
+        }
         this.generation++;
         this.hls = hls;
         this.manifestReady = false;
@@ -189,7 +229,8 @@ class CaptionTracks {
             this.manifestReady = true;
             // The active group getter may still be empty during MANIFEST_PARSED.
             // Use the manifest data to avoid briefly adding an extracted duplicate.
-            if (!data?.subtitleTracks?.length && !hls.subtitleTracks?.length) this.addRemoteTracks();
+            this.manifestHasSubtitles = !!(data?.subtitleTracks?.length || hls.subtitleTracks?.length);
+            if (!this.manifestHasSubtitles) this.addRemoteTracks();
             refresh();
         });
         refresh();
@@ -265,6 +306,7 @@ class CaptionTracks {
                     select: () => {
                         if (this.hls !== hls || hls.subtitleTracks[index] !== track) return;
                         this.selectionRevision++;
+                        this.remoteSelection = -1;
                         this.disableNativeTracks();
                         hls.subtitleDisplay = true;
                         hls.subtitleTrack = index;
@@ -284,9 +326,10 @@ class CaptionTracks {
                 active: track.mode === 'showing', select: () => {
                     if (this.generation !== generation) return;
                     this.off();
+                    const remoteIndex = this.remoteTracks.findIndex(element => element.track === track);
+                    this.remoteSelection = remoteIndex;
                     track.mode = 'showing';
-                    const remote = this.remoteTracks.find(element => element.track === track);
-                    if (remote) this.alignRemoteCues(remote);
+                    if (remoteIndex >= 0) this.alignRemoteCues(this.remoteTracks[remoteIndex]);
                 } });
         }
         const counts = new Map();
@@ -303,6 +346,7 @@ class CaptionTracks {
 
     off() {
         this.selectionRevision++;
+        this.remoteSelection = -1;
         if (this.hls) {
             this.hls.subtitleTrack = -1;
             this.hls.subtitleDisplay = false;
@@ -310,24 +354,48 @@ class CaptionTracks {
         this.disableNativeTracks();
     }
 
-    render(list, onSelect) {
+    menuChoices() {
         const choices = this.choices();
+        return [{ label: 'Off', active: !choices.some(choice => choice.active), select: () => this.off() }, ...choices];
+    }
+
+    render(list, onSelect) {
         list.replaceChildren();
-        const append = (label, active, select) => {
+        for (const choice of this.menuChoices()) {
             const button = document.createElement('button');
             button.className = 'captions-option';
-            button.textContent = label;
-            if (active) button.classList.add('active');
+            button.textContent = choice.label;
+            if (choice.active) button.classList.add('active');
             button.onclick = event => {
                 event.stopPropagation();
-                select();
+                choice.select();
                 this.onChange();
                 onSelect();
             };
             list.appendChild(button);
+        }
+    }
+
+    renderSelect(select) {
+        const choices = this.menuChoices();
+        const available = choices.length > 1;
+        const labels = available ? choices.map(choice => choice.label) : ['No subtitles'];
+        const labelsMatch = select.options.length === labels.length &&
+            labels.every((label, index) => select.options[index].textContent === label);
+        if (!labelsMatch) {
+            select.replaceChildren(...labels.map(label => {
+                const option = document.createElement('option');
+                option.textContent = label;
+                return option;
+            }));
+        }
+        select.disabled = !available;
+        select.selectedIndex = available ? Math.max(0, choices.findIndex(choice => choice.active)) : 0;
+        select.onchange = () => {
+            if (select.disabled) return;
+            choices[select.selectedIndex]?.select();
+            this.onChange();
         };
-        append('Off', !choices.some(choice => choice.active), () => this.off());
-        for (const choice of choices) append(choice.label, choice.active, choice.select);
     }
 }
 

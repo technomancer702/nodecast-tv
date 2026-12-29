@@ -4125,6 +4125,18 @@ kbd {
   z-index: 100;
 }
 
+#watch-overflow-menu {
+  width: min(20rem, 100vw - 3rem);
+  min-width: 0;
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
+}
+
+#watch-overflow-menu .source-select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
 .overflow-menu-item {
   display: flex;
   align-items: center;
@@ -4819,4 +4831,124 @@ kbd {
     font-size: 0.7rem;
     max-width: 70px;
   }
+}
+
+/* Watched state belongs to the catalog and episode rows, separate from Favorites. */
+.movies-controls { flex-wrap: wrap; }
+.movies-controls #movies-watch-filter { min-width: 122px; }
+.watched-toggle {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.48);
+  background: rgba(14,14,23,.85);
+  color: #a1a1aa;
+  cursor: pointer;
+}
+.watched-toggle svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.watched-toggle[aria-pressed="false"] svg { opacity: 0; }
+.watched-toggle[aria-pressed="false"]:is(:hover, :focus-visible) svg { opacity: .75; }
+.watched-toggle[aria-pressed="true"] {
+  background: var(--color-success);
+  border-color: var(--color-success);
+  color: #052a21;
+}
+.watched-toggle:hover, .watched-toggle:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 1px;
+}
+.watched-toggle:disabled { opacity: .6; cursor: progress; }
+.movie-poster .watched-toggle {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+}
+.watched-count {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+#watched-notice {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 12px 18px;
+  border-radius: 10px;
+  color: white;
+  background: #27272a;
+  z-index: 12000;
+  max-width: calc(100vw - 32px);
+}
+@media (max-width: 720px) {
+  .episode-item, .watch-episode-item { gap: 8px; }
+  .episode-title, .watch-episode-title { min-width: 0; }
+}
+
+/* Episode and movie prompts remain usable after the transport controls fade. */
+#watch-cue[hidden], #watch-cue-status[hidden], #watch-cue button[hidden],
+#watch-overflow-menu button[hidden] { display: none; }
+#watch-cue, #watch-cue-status {
+  position: absolute;
+  z-index: 14;
+  right: max(var(--space-lg), env(safe-area-inset-right));
+  bottom: min(27%, 155px);
+  max-width: calc(100% - 2 * var(--space-lg));
+  display: flex;
+  align-items: center;
+  border-radius: 10px;
+  background: rgba(19, 20, 29, .96);
+  border: 1px solid rgba(255, 255, 255, .55);
+  color: white;
+  box-shadow: 0 3px 16px rgba(0, 0, 0, .38);
+}
+#watch-cue button {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 0 14px;
+  background: none;
+  border: 0;
+  border-radius: 9px;
+  color: inherit;
+  font: inherit;
+  font-size: .92rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+#watch-cue-action:not([data-action="skip"]) svg { display: none; }
+#watch-cue button:hover, #watch-cue button:focus-visible {
+  background: #f5f6ff;
+  color: #10101a;
+}
+#watch-cue #watch-cue-dismiss { padding: 0 11px; color: #d9d9e1; }
+#watch-cue #watch-cue-dismiss:is(:hover,:focus-visible) { color: #10101a; }
+#watch-cue-status {
+  bottom: auto;
+  top: 16%;
+  pointer-events: none;
+  font-size: .92rem;
+  padding: 10px 14px;
+}
+#watch-intro-learn { justify-content: space-between; text-align: left; }
+#watch-intro-learn span { font-size: .78rem; color: var(--color-text-secondary); }
+#watch-intro-learn[aria-pressed=true] span { color: var(--color-success); }
+@media (max-height: 500px) {
+  #watch-cue { bottom: 42%; }
 }

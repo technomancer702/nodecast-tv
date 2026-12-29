@@ -3,7 +3,7 @@ for (const engine of ['chromium','webkit']) {
     test(`${engine} keeps mobile player controls visible and clickable through viewport changes`,
         { skip: process.env.NODECAST_BROWSER_TESTS === '1' ? false : 'Browser tests enabled in CI', timeout: 45000 }, async t => {
             const type=require('playwright')[engine],root=path.join(__dirname,'../public');
-            const scripts=['/js/pages/WatchPage.js','/js/pages/SeriesPage.js'];
+            const scripts=['/js/components/CaptionTracks.js','/js/pages/WatchPage.js','/js/pages/SeriesPage.js'];
             const html=fs.readFileSync(path.join(root,'index.html'),'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<link\b[^>]*https:\/\/[^>]*>/gi,'');
             const server=http.createServer((req,res)=>{
                 const name=new URL(req.url,'http://fixture').pathname;
@@ -37,6 +37,23 @@ for (const engine of ['chromium','webkit']) {
                 assert.equal(bounds.hit,'watch-fullscreen');await page.locator('#watch-fullscreen').click();
             }
             assert.equal(await page.evaluate(()=>window.fullscreenClicks),5);
+            // Provider titles can be much longer than the phone's viewport.
+            await page.evaluate(() => {
+                watch.hls = { audioTracks: [{ lang: 'en', name: 'Very long title '.repeat(10) }, { lang: 'fr' }], audioTrack: 0 };
+                watch.updateAudioMenu();
+            });
+            await page.locator('#watch-overflow').click();
+            const audio = page.locator('#watch-audio-track');
+            for (const viewport of [{ width: 320, height: 568 }, { width: 568, height: 256 }]) {
+                await page.setViewportSize(viewport);
+                const box = await audio.boundingBox();
+                assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width &&
+                    box.y + box.height <= viewport.height, JSON.stringify(box));
+            }
+            await audio.selectOption('1');
+            assert.equal(await page.evaluate(() => watch.hls.audioTrack), 1);
+            await page.locator('#watch-overflow').click();
+            await page.setViewportSize({ width: 390, height: 844 });
             // Current WebKit series rendering is checked, but does not establish Safari 26.3's report as fixed.
             await page.evaluate(async()=>{
                 document.querySelector('#page-watch').classList.remove('active');document.querySelector('#page-series').classList.add('active');

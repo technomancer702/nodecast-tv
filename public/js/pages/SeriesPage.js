@@ -359,7 +359,11 @@ class SeriesPage {
 
         try {
             // Fetch series info (seasons/episodes)
-            const info = await API.proxy.xtream.seriesInfo(series.sourceId, series.series_id);
+            const [info] = await Promise.all([
+                API.proxy.xtream.seriesInfo(series.sourceId, series.series_id),
+                window.Watched?.load(this.app.pages?.watch?.historySave)
+            ]);
+            if (this.currentSeries !== series) return;
 
             if (!info || !info.episodes) {
                 this.seasonsContainer.innerHTML = '<p class="hint">No episodes found</p>';
@@ -379,11 +383,11 @@ class SeriesPage {
                 <div class="season-group">
                     <div class="season-header">
                         <span class="season-expander">${Icons.chevronDown}</span>
-                        <span class="season-name">Season ${seasonNum} (${episodes.length} episodes)</span>
+                        <span class="season-name">Season ${seasonNum}</span><span class="watched-count"></span>
                     </div>
                     <div class="episode-list">
                         ${episodes.map(ep => `
-                            <div class="episode-item" data-episode-id="${ep.id}" data-source-id="${series.sourceId}" data-container="${ep.container_extension || 'mp4'}">
+                            <div class="episode-item" data-season="${Number(seasonNum)}" data-episode-id="${ep.id}" data-source-id="${series.sourceId}" data-container="${ep.container_extension || 'mp4'}">
                                 <span class="episode-number">E${ep.episode_num}</span>
                                 <span class="episode-title">${ep.title || `Episode ${ep.episode_num}`}</span>
                                 <span class="episode-duration">${ep.duration || ''}</span>
@@ -394,6 +398,7 @@ class SeriesPage {
             });
 
             this.seasonsContainer.innerHTML = html;
+            window.Watched?.episodes(this.seasonsContainer, series.sourceId);
 
             // Add click handlers
             this.seasonsContainer.querySelectorAll('.season-header').forEach(header => {
@@ -426,8 +431,7 @@ class SeriesPage {
         // Get season and episode number from the episode element context
         const seasonGroup = episodeEl.closest('.season-group');
         const seasonHeader = seasonGroup?.querySelector('.season-name')?.textContent || '';
-        const seasonMatch = seasonHeader.match(/Season (\d+)/);
-        const seasonNum = seasonMatch ? seasonMatch[1] : '1';
+        const seasonNum = episodeEl.dataset.season || seasonHeader.match(/(?:Season|Temporada)\s+(\d+)/i)?.[1] || null;
         const episodeNum = episodeEl.querySelector('.episode-number')?.textContent?.replace('E', '') || '1';
 
         const episode = Object.values(this.currentSeriesInfo?.episodes || {}).flat()
