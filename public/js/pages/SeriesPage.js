@@ -359,7 +359,11 @@ class SeriesPage {
 
         try {
             // Fetch series info (seasons/episodes)
-            const info = await API.proxy.xtream.seriesInfo(series.sourceId, series.series_id);
+            const [info] = await Promise.all([
+                API.proxy.xtream.seriesInfo(series.sourceId, series.series_id),
+                window.Watched?.load(this.app.pages?.watch?.historySave)
+            ]);
+            if (this.currentSeries !== series) return;
 
             if (!info || !info.episodes) {
                 this.seasonsContainer.innerHTML = '<p class="hint">No episodes found</p>';
@@ -379,7 +383,7 @@ class SeriesPage {
                 <div class="season-group">
                     <div class="season-header">
                         <span class="season-expander">${Icons.chevronDown}</span>
-                        <span class="season-name">Season ${seasonNum} (${episodes.length} episodes)</span>
+                        <span class="season-name">Season ${seasonNum}</span><span class="watched-count"></span>
                     </div>
                     <div class="episode-list">
                         ${episodes.map(ep => `
@@ -394,6 +398,7 @@ class SeriesPage {
             });
 
             this.seasonsContainer.innerHTML = html;
+            window.Watched?.episodes(this.seasonsContainer, series.sourceId);
 
             // Add click handlers
             this.seasonsContainer.querySelectorAll('.season-header').forEach(header => {

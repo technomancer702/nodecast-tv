@@ -15,6 +15,11 @@ const API = {
             }
         };
 
+        const profile = window.app?.currentUser?.id;
+        if (profile != null && /^\/history(?:[/?]|$)/.test(endpoint)) {
+            options.headers['X-NodeCast-Profile'] = String(profile);
+        }
+
         if (data) {
             options.body = JSON.stringify(data);
         }
@@ -31,6 +36,10 @@ const API = {
         }
 
         if (!response.ok) {
+            if (response.status === 409 && result?.code === 'HISTORY_PROFILE_CHANGED') {
+                window.location.reload();
+                throw new Error('The active profile changed');
+            }
             // If unauthorized, redirect to login
             if (response.status === 401) {
                 localStorage.removeItem('authToken');

@@ -174,7 +174,8 @@ class HomePage {
             await this.renderFavoriteChannels();
 
             // 1. Load Watch History
-            const history = await window.API.request('GET', '/history?limit=12');
+            await this.app?.pages?.watch?.historySave;
+            const history = await window.API.request('GET', '/history?limit=12&continue=1');
             if (history && Array.isArray(history)) {
                 this.renderHistory(history);
             }
@@ -304,21 +305,9 @@ class HomePage {
         section.classList.remove('hidden');
         list.innerHTML = items.map(item => this.createCard(item)).join('');
 
-        // Attach click listeners
-        list.querySelectorAll('.dashboard-card').forEach(card => {
-            card.addEventListener('click', () => {
-                const id = card.dataset.id;
-                const item = items.find(i => i.item_id === id);
-                if (item) {
-                    const type = item.item_type || item.type;
-
-                    // IF it's a series, checking details is better than blind resume
-                    // BUT for "Continue Watching", we ideally want to resume
-
-                    // Prioritize playing directly for resume tiles
-                    this.playItem(item, true); // true for resume
-                }
-            });
+        // Numeric IDs can be shared across catalogs and even across content types.
+        list.querySelectorAll('.dashboard-card').forEach((card, index) => {
+            card.addEventListener('click', () => this.playItem(items[index], true));
         });
 
         // Update scroll arrows after content renders

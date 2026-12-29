@@ -4832,3 +4832,69 @@ kbd {
     max-width: 70px;
   }
 }
+
+/* Watched state belongs to the catalog and episode rows, separate from Favorites. */
+.movies-controls { flex-wrap: wrap; }
+.movies-controls #movies-watch-filter { min-width: 122px; }
+.watched-toggle {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.48);
+  background: rgba(14,14,23,.85);
+  color: #a1a1aa;
+  cursor: pointer;
+}
+.watched-toggle svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.watched-toggle[aria-pressed="false"] svg { opacity: 0; }
+.watched-toggle[aria-pressed="false"]:is(:hover, :focus-visible) svg { opacity: .75; }
+.watched-toggle[aria-pressed="true"] {
+  background: var(--color-success);
+  border-color: var(--color-success);
+  color: #052a21;
+}
+.watched-toggle:hover, .watched-toggle:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 1px;
+}
+.watched-toggle:disabled { opacity: .6; cursor: progress; }
+.movie-poster .watched-toggle {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+}
+.watched-count {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+#watched-notice {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 12px 18px;
+  border-radius: 10px;
+  color: white;
+  background: #27272a;
+  z-index: 12000;
+  max-width: calc(100vw - 32px);
+}
+@media (max-width: 720px) {
+  .episode-item, .watch-episode-item { gap: 8px; }
+  .episode-title, .watch-episode-title { min-width: 0; }
+}

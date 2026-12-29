@@ -758,14 +758,14 @@ class WatchPage {
     }
 
     stop() {
+        // Ignore a pending seek before clearing its flags and changing the playback generation.
+        this.stopHistoryTracking();
+        this.saveProgress({ final: true });
         this.pendingReplacement = null;
         this.playbackProbe?.cancel();
         this.playbackGeneration = (this.playbackGeneration || 0) + 1;
         this.audioRecovery?.dispose();
         this.audioRecovery = null;
-        // Stop history tracking and save final progress
-        this.stopHistoryTracking();
-        this.saveProgress();
         this.sourceDuration = 0;
         this.durationReady = false;
         this.pendingSeekProgress = null;
@@ -1238,6 +1238,7 @@ class WatchPage {
     }
 
     onEnded() {
+        this.saveProgress({ final: true });
         // For series, show next episode panel if not already showing and auto-play is enabled
         const autoPlayEnabled = this.app?.player?.settings?.autoPlayNextEpisode;
         if (autoPlayEnabled && this.contentType === 'series' && this.seriesInfo && !this.nextEpisodeShowing) {
@@ -1346,7 +1347,7 @@ class WatchPage {
         if (!watchPage?.classList.contains('active')) return;
 
         // Preserve native keyboard behavior in form controls.
-        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+        if (e.target.closest?.('.watched-toggle') || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
 
         switch (e.key) {
             case ' ':
@@ -1563,7 +1564,7 @@ class WatchPage {
                             <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/>
                         </svg>
                         <span class="watch-season-name">Season ${seasonNum}</span>
-                        <span class="watch-season-count">${episodes.length} episodes</span>
+                        <span class="watch-season-count watched-count"></span>
                     </div>
                     <div class="watch-episode-list">
                         ${episodes.map(ep => {
@@ -1586,6 +1587,10 @@ class WatchPage {
             `;
         }).join('');
 
+        if (window.Watched) {
+            window.Watched.episodes(this.seasonsContainer, this.content?.sourceId);
+            window.Watched.load(this.historySave);
+        }
         // Season header toggle
         this.seasonsContainer.querySelectorAll('.watch-season-header').forEach(header => {
             header.addEventListener('click', () => {
@@ -1774,14 +1779,22 @@ class WatchPage {
         }
     }
 
-    async saveProgress() {
-        if (!this.content || !this.video || !this.video.src || this.video.paused) return;
+    saveProgress({ final = false } = {}) {
+        if (!this.content || !this.video?.src || (this.video.paused && !final)) return;
+        if (this.pendingReplacement || Number.isFinite(this.pendingSeekProgress) ||
+            this.video.seeking || this.video.error || (final && !this.video.ended && this.video.readyState < 2)) return;
 
         const progress = Math.floor(this.getCurrentPlaybackTime());
         const duration = Math.floor(this.getPlaybackDuration());
 
-        if (isNaN(progress) || isNaN(duration) || duration <= 0) return;
+        if (!Number.isFinite(progress) || !Number.isFinite(duration) || duration <= 0 || progress <= 0) return;
 
+        // Calling stop twice must not replace an in-flight save with an empty one.
+        this.historySave = this.persistProgress(progress, duration);
+        return this.historySave;
+    }
+
+    async persistProgress(progress, duration) {
         try {
             const data = {
                 title: this.content.title || 'Unknown Title',
@@ -1795,14 +1808,19 @@ class WatchPage {
                 currentEpisode: this.currentEpisode || null
             };
 
-            await window.API.request('POST', '/history', {
-                id: this.content.id,
-                type: this.content.type === 'movie' ? 'movie' : 'episode',
-                sourceId: this.content.sourceId,
+            const generation = this.playbackGeneration;
+            const { id, sourceId } = this.content;
+            const type = this.content.type === 'movie' ? 'movie' : 'episode';
+            const revision = window.Watched?.revision?.(sourceId, type, id);
+            const result = await window.API.request('POST', '/history', {
+                id, type, sourceId,
                 progress,
                 duration,
                 data
             });
+            if (result?.watched && generation === this.playbackGeneration) {
+                window.Watched?.record(sourceId, type, id, revision);
+            }
         } catch (err) {
             console.warn('[History] Failed to save progress:', err);
         }

@@ -10,7 +10,7 @@
   <title>nodecast-tv | IPTV Player</title>
   <meta name="description" content="Stream live TV, movies, and series with EPG support">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="css/main.css?v=2.2.8-1">
+  <link rel="stylesheet" href="css/main.css?v=2.2.8-2">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@800&display=swap"
@@ -333,6 +333,11 @@
               <input type="text" id="movies-search" placeholder="Search movies..." class="search-input">
               <button type="button" class="search-clear" title="Clear search">&times;</button>
             </div>
+            <select id="movies-watch-filter" class="source-select" aria-label="Filter by watch status">
+              <option value="">All movies</option>
+              <option value="unwatched">Unwatched</option>
+              <option value="watched">Watched</option>
+            </select>
             <button id="movies-favorites-btn" class="btn btn-icon btn-ghost" title="Show Favorites Only">
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="icon">
                 <path
@@ -1166,7 +1171,8 @@
 
   <!-- JavaScript -->
   <script src="/js/icons.js"></script>
-  <script src="/js/api.js?v=auth-3"></script>
+  <script src="/js/api.js?v=auth-4"></script>
+  <script src="/js/components/Watched.js?v=1"></script>
   <script src="/js/components/PlaybackSessions.js?v=1"></script>
   <script src="/js/components/VodDuration.js?v=1"></script>
   <script src="/js/components/CaptionTracks.js?v=5"></script>
@@ -1177,13 +1183,13 @@
   <script src="/js/components/ChannelList.js?v=4"></script>
   <script src="/js/components/SourceManager.js?v=3"></script>
   <script src="/js/components/EpgGuide.js?v=2"></script>
-  <script src="/js/pages/HomePage.js?v=2"></script>
+  <script src="/js/pages/HomePage.js?v=3"></script>
   <script src="/js/pages/LivePage.js?v=3"></script>
   <script src="/js/pages/Guide.js?v=2"></script>
-  <script src="/js/pages/MoviesPage.js?v=4"></script>
-  <script src="/js/pages/SeriesPage.js?v=1"></script>
+  <script src="/js/pages/MoviesPage.js?v=5"></script>
+  <script src="/js/pages/SeriesPage.js?v=2"></script>
   <script src="/js/pages/Settings.js?v=4"></script>
-  <script src="/js/pages/WatchPage.js?v=11"></script>
+  <script src="/js/pages/WatchPage.js?v=12"></script>
   <script src="/js/app.js?v=5"></script>
 
 </body>
