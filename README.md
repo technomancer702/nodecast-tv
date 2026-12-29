@@ -157,6 +157,34 @@ The app loads the provider's `/.well-known/openid-configuration` document at sta
 4.  Navigate to **Live TV**, **Movies**, or **Series** to browse your content.
 
 
+## Watching movies and episodes
+
+Open **More options** in the player to select an available **Audio track** or **Subtitles**. The subtitle choice also appears in **Captions**. Available tracks depend on the source, browser and server capabilities.
+
+### Episode intros
+
+[Player prompt](docs/playback/skip-intro.png) · [More options](docs/playback/intro-settings.png)
+
+**Skip intro** appears during a recognized intro. Select it to jump to the end of the intro or dismiss it to keep watching. Playback never skips on its own.
+
+1. If the episode has a named opening chapter, the player uses that chapter.
+2. Without a chapter, use **More options** → **Set intro start**, then **Set intro end**. This saves the range in this browser for the current profile, source, series and season. Use **Remove saved intro** to clear it. A manual range can last from four seconds to four minutes.
+3. On supported browsers, **Learn from audio** is off by default. Turn it on for the season to compare audio already playing in this tab. During the first six minutes of each episode, the player looks for a repeated section lasting 20 seconds to three minutes. After two matching episodes it may suggest a skip in a later one. Keep the tab open. Switching seasons or reloading the page clears the comparison. No audio is recorded or uploaded.
+
+Learning is approximate. A recap can sound like an intro, and a different edit or soundtrack can prevent detection. A manual range takes priority over audio suggestions.
+
+### Watched items and credits
+
+[Movie filters](docs/playback/watched-movies.png) · [Episode list](docs/playback/watched-episodes.png) · [Credit prompt](docs/playback/movie-credits.png)
+
+Use the checkmark on a movie poster or episode row to mark or unmark it without seeking. Filter **Movies** by watch status or check the watched count beside each season.
+
+- At 95% progress, a movie or episode is marked as watched. Previous completions count when their source can be identified.
+- For movies with long credits, **Mark as watched** appears during a recognized closing credits chapter or at 90% if there is no qualifying chapter. You can keep watching after selecting it.
+- **Continue Watching** shows unfinished items. The saved position is separate from the watched flag. Clearing the flag preserves the position.
+
+Watch status is stored per account, source, media type and item in SQLite. The new table is created on startup. No setup or history import is needed.
+
 ## Browser Codec Support & Transcoding
 
 nodecast-tv is a web-based application. By default, **video decoding is handled by your browser**. However, the built-in **smart transcoding system** automatically converts incompatible media (e.g., HEVC video, Dolby audio) into browser-friendly formats using FFmpeg.
