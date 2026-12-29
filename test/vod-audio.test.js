@@ -96,11 +96,13 @@ for (const sameSession of [false, true]) test(sameSession
     const subtitlePath = path.join(directory, 'pt.srt');
     fs.writeFileSync(subtitlePath, '1\n00:00:00,500 --> 00:00:20,000\nLegenda de teste\n');
     const inputPath = path.join(directory, 'film.mkv');
+    const chapters = path.join(directory, 'chapters.ffmeta');
+    fs.writeFileSync(chapters, ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=13000\ntitle=Opening\n');
     execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error',
         '-f', 'lavfi', '-i', 'color=black:s=160x90:r=10',
         '-f', 'lavfi', '-i', 'sine=frequency=400:sample_rate=48000',
         '-f', 'lavfi', '-i', 'sine=frequency=800:sample_rate=48000',
-        '-i', subtitlePath, '-map', '0:v:0', '-map', '1:a:0', '-map', '2:a:0', '-map', '3:s:0', '-map', '3:s:0',
+        '-i', subtitlePath, '-f', 'ffmetadata', '-i', chapters, '-map_chapters', '4', '-map', '0:v:0', '-map', '1:a:0', '-map', '2:a:0', '-map', '3:s:0', '-map', '3:s:0',
         '-t', '22', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', '-g', sameSession ? '20' : '100',
         '-c:a', 'aac', '-ac', '2', '-c:s', 'srt',
         '-metadata:s:a:0', 'language=por', '-metadata:s:a:0', 'title=Brazilian',
@@ -135,14 +137,14 @@ for (const sameSession of [false, true]) test(sameSession
 
     const index = fs.readFileSync(path.join(runtime, 'public/index.html'), 'utf8');
     const watch = index.match(/<section class="watch-video-section">[\s\S]*?<\/section>/)[0];
-    const components = ['VodDuration', 'PlaybackProbe', 'PlaybackSessions', 'CaptionTracks', 'HlsAudioRecovery'];
+    const components = ['IntroMatch', 'PlaybackCues', 'VodDuration', 'PlaybackProbe', 'PlaybackSessions', 'CaptionTracks', 'HlsAudioRecovery'];
     app.get('/', (req, res) => res.type('html').send(`<!doctype html><meta charset="utf-8">
         <link rel="stylesheet" href="/css/main.css"><main id="page-watch" class="page active">${watch}</main>
         <script src="/hls.js"></script>${components.map(name => `<script src="/js/components/${name}.js"></script>`).join('')}
         <script src="/js/pages/WatchPage.js"></script><script>
         window.API = { settings: { get: async () => ({ autoTranscode: true }) }, request: async () => {} };
         window.watch = new WatchPage({}); window.watch.video.muted = true;
-        window.watch.content = {type:'movie'};
+        window.watch.content = {type:'series',id:1,sourceId:2,seriesId:3,currentSeason:1};
         if (${sameSession}) window.watch.containerExtension = 'mkv';
         window.watch.loadVideo(location.origin + '/film.mkv');
         </script>`));
@@ -153,6 +155,7 @@ for (const sameSession of [false, true]) test(sameSession
     const probe = await fetch(origin + '/api/probe?url=' + encodeURIComponent(source));
     assert.equal(probe.status, 200);
     const metadata = await probe.json();
+    assert.deepEqual(metadata.chapters, [{title:'Opening',start:0,end:13}]);
     assert.deepEqual(metadata.audioTracks?.map(({ index, language, title }) => ({ index, language, title })), [
         { index: 0, language: 'por', title: 'Brazilian' }, { index: 1, language: 'eng', title: 'Stereo' },
     ], 'The playback probe exposes the two audio streams in FFmpeg audio order');
@@ -253,6 +256,18 @@ for (const sameSession of [false, true]) test(sameSession
             await tone(800);
             // Verify the samples after a rewind, not just the selector state.
             await page.waitForFunction(() => watch.video.buffered.length && watch.video.buffered.end(0) > 17);
+            await page.evaluate(() => {
+                watch.video.pause();
+                watch.video.currentTime = 6;
+                watch.overflowMenu.classList.add('hidden');
+            });
+            await page.getByRole('button',{name:'Skip intro',exact:true}).click({timeout:4000});
+            await page.waitForFunction(() => !watch.video.seeking && Math.abs(watch.getCurrentPlaybackTime()-13)<0.2);
+            assert.equal(await page.evaluate(()=>watch.video.paused && watch.video.playbackRate===1.25),true);
+            await page.evaluate(()=>watch.video.play());
+            await tone(800);
+            assert.deepEqual(await page.evaluate(()=>[...watch.video.textTracks].filter(t=>t.mode==='showing').map(t=>t.label)),['Brazilian']);
+            assert.equal(requests.length,count,'No replacement when skipping to a buffered intro end');
             await page.evaluate(() => { watch.video.currentTime = 16.25; });
             await page.waitForFunction(() => !watch.video.seeking && watch.video.readyState >= 2);
             await page.evaluate(() => document.getElementById('watch-skip-back').click());

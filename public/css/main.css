@@ -4898,3 +4898,57 @@ kbd {
   .episode-item, .watch-episode-item { gap: 8px; }
   .episode-title, .watch-episode-title { min-width: 0; }
 }
+
+/* Episode and movie prompts remain usable after the transport controls fade. */
+#watch-cue[hidden], #watch-cue-status[hidden], #watch-cue button[hidden],
+#watch-overflow-menu button[hidden] { display: none; }
+#watch-cue, #watch-cue-status {
+  position: absolute;
+  z-index: 14;
+  right: max(var(--space-lg), env(safe-area-inset-right));
+  bottom: min(27%, 155px);
+  max-width: calc(100% - 2 * var(--space-lg));
+  display: flex;
+  align-items: center;
+  border-radius: 10px;
+  background: rgba(19, 20, 29, .96);
+  border: 1px solid rgba(255, 255, 255, .55);
+  color: white;
+  box-shadow: 0 3px 16px rgba(0, 0, 0, .38);
+}
+#watch-cue button {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 0 14px;
+  background: none;
+  border: 0;
+  border-radius: 9px;
+  color: inherit;
+  font: inherit;
+  font-size: .92rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+#watch-cue-action:not([data-action="skip"]) svg { display: none; }
+#watch-cue button:hover, #watch-cue button:focus-visible {
+  background: #f5f6ff;
+  color: #10101a;
+}
+#watch-cue #watch-cue-dismiss { padding: 0 11px; color: #d9d9e1; }
+#watch-cue #watch-cue-dismiss:is(:hover,:focus-visible) { color: #10101a; }
+#watch-cue-status {
+  bottom: auto;
+  top: 16%;
+  pointer-events: none;
+  font-size: .92rem;
+  padding: 10px 14px;
+}
+#watch-intro-learn { justify-content: space-between; text-align: left; }
+#watch-intro-learn span { font-size: .78rem; color: var(--color-text-secondary); }
+#watch-intro-learn[aria-pressed=true] span { color: var(--color-success); }
+@media (max-height: 500px) {
+  #watch-cue { bottom: 42%; }
+}

@@ -102,6 +102,8 @@ class WatchPage {
     }
 
     init() {
+        if (window.PlaybackCues && document.getElementById('watch-cue')) this.cues = new window.PlaybackCues(this);
+
         // iOS Safari: detect and compensate for floating bottom toolbar
         const updateIosUiBottom = () => {
             let uiBottom = 0;
@@ -154,12 +156,14 @@ class WatchPage {
         const overflowMenu = this.overflowMenu;
         const closeOverflowMenu = () => {
             overflowMenu?.classList.add('hidden');
+            this.cues?.refresh();
             this.startOverlayTimer();
         };
 
         overflowBtn?.addEventListener('click', (e) => {
             e.stopPropagation();
             overflowMenu?.classList.toggle('hidden');
+            this.cues?.refresh();
             this.showOverlay();
             if (overflowMenu && !overflowMenu.classList.contains('hidden')) {
                 this.closeCaptionsMenu();
@@ -253,6 +257,7 @@ class WatchPage {
             e.stopPropagation();
             closeOverflowMenu();
             this.toggleCaptionsMenu();
+            this.cues?.refresh();
         });
 
         // Close captions menu when clicking outside
@@ -284,7 +289,7 @@ class WatchPage {
         this.content = content;
         this.contentType = content.type;
         this.seriesInfo = content.seriesInfo || null;
-        this.currentSeason = content.currentSeason || null;
+        this.currentSeason = content.currentSeason ?? null;
         this.currentEpisode = content.currentEpisode || null;
         this.resumeTime = content.resumeTime || 0;
         this.containerExtension = content.containerExtension || 'mp4';
@@ -448,6 +453,7 @@ class WatchPage {
         // Stop any existing playback
         const knownDuration = this.sourceDuration;
         this.stop();
+        this.cues?.begin();
         this.setSourceDuration(VodDuration.firstValid(VodDuration.fromContent(this.content || {}), knownDuration));
         const playbackGeneration = this.playbackGeneration;
         const program = this.content?.program ?? this.content?.data?.program ?? null;
@@ -758,6 +764,7 @@ class WatchPage {
     }
 
     stop() {
+        this.cues?.stop();
         // Ignore a pending seek before clearing its flags and changing the playback generation.
         this.stopHistoryTracking();
         this.saveProgress({ final: true });
@@ -941,6 +948,7 @@ class WatchPage {
 
     rememberTrackProbe(info, url, mediaReady = false) {
         this.audioProbeInfo = info?.error ? null : info;
+        this.cues?.refresh();
         this.getCaptionTracks().setProbe(info, url, mediaReady);
         this.updateAudioMenu();
     }
@@ -1161,6 +1169,7 @@ class WatchPage {
         if (!this.video) return;
         this.updateDurationDisplay();
         const currentTime = this.getCurrentPlaybackTime(), duration = this.getPlaybackDuration();
+        this.cues?.update(currentTime, duration);
         if (!this.progressScrubbing) {
             this.progressSlider.value = duration > 0 ? Math.min(100, currentTime / duration * 100) : 0;
             this.timeCurrent.textContent = this.formatTime(currentTime);
@@ -1299,8 +1308,11 @@ class WatchPage {
     }
 
     closeCaptionsMenu() {
+        const wasOpen = this.captionsMenuOpen;
         this.captionsMenu?.classList.add('hidden');
         this.captionsMenuOpen = false;
+        // A paused video will not send a timeupdate after an outside click.
+        if (wasOpen) this.cues?.refresh();
     }
 
     getCaptionTracks() {
@@ -1347,7 +1359,7 @@ class WatchPage {
         if (!watchPage?.classList.contains('active')) return;
 
         // Preserve native keyboard behavior in form controls.
-        if (e.target.closest?.('.watched-toggle') || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+        if (e.target.closest?.('.watched-toggle, #watch-cue, #watch-overflow-menu') || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
 
         switch (e.key) {
             case ' ':

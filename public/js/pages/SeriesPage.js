@@ -387,7 +387,7 @@ class SeriesPage {
                     </div>
                     <div class="episode-list">
                         ${episodes.map(ep => `
-                            <div class="episode-item" data-episode-id="${ep.id}" data-source-id="${series.sourceId}" data-container="${ep.container_extension || 'mp4'}">
+                            <div class="episode-item" data-season="${Number(seasonNum)}" data-episode-id="${ep.id}" data-source-id="${series.sourceId}" data-container="${ep.container_extension || 'mp4'}">
                                 <span class="episode-number">E${ep.episode_num}</span>
                                 <span class="episode-title">${ep.title || `Episode ${ep.episode_num}`}</span>
                                 <span class="episode-duration">${ep.duration || ''}</span>
@@ -431,8 +431,7 @@ class SeriesPage {
         // Get season and episode number from the episode element context
         const seasonGroup = episodeEl.closest('.season-group');
         const seasonHeader = seasonGroup?.querySelector('.season-name')?.textContent || '';
-        const seasonMatch = seasonHeader.match(/Season (\d+)/);
-        const seasonNum = seasonMatch ? seasonMatch[1] : '1';
+        const seasonNum = episodeEl.dataset.season || seasonHeader.match(/(?:Season|Temporada)\s+(\d+)/i)?.[1] || null;
         const episodeNum = episodeEl.querySelector('.episode-number')?.textContent?.replace('E', '') || '1';
 
         const episode = Object.values(this.currentSeriesInfo?.episodes || {}).flat()

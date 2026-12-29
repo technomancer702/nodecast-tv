@@ -46,6 +46,7 @@ function probeStream(url, ffprobePath, userAgent = null, timeout = 15000, signal
             '-show_streams',
             '-show_programs',
             '-show_format',
+            '-show_chapters',
             '-protocol_whitelist', FFMPEG_PROTOCOL_WHITELIST,
             '-probesize', '5000000',
             '-analyzeduration', '5000000',
@@ -152,6 +153,12 @@ function analyzeProbeResult(probeResult, url, program = null) {
         compatible: compatible,
         needsRemux: needsRemux,
         needsTranscode: needsTranscode,
+        chapters: (Array.isArray(probeResult.chapters) ? probeResult.chapters : []).slice(0, 256)
+            .filter(c => typeof c?.tags?.title === 'string' && c.tags.title.trim() &&
+                c.start_time != null && c.end_time != null && String(c.start_time).trim() &&
+                Number.isFinite(Number(c.end_time)) && Number(c.start_time) >= 0 &&
+                Number(c.end_time) > Number(c.start_time))
+            .map(c => ({ start: Number(c.start_time), end: Number(c.end_time), title: c.tags.title.trim().slice(0, 100) })),
         subtitles: subtitles
     };
 }
