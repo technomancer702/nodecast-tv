@@ -251,10 +251,44 @@ for (const sameSession of [false, true]) test(sameSession
             assert.equal(await page.evaluate(() => watch.currentSessionId), before);
             assert.equal(requests.length, count, 'Buffered seek must not open a new stream');
             await tone(800);
+            // Verify the samples after a rewind, not just the selector state.
+            await page.waitForFunction(() => watch.video.buffered.length && watch.video.buffered.end(0) > 17);
+            await page.evaluate(() => { watch.video.currentTime = 16.25; });
+            await page.waitForFunction(() => !watch.video.seeking && watch.video.readyState >= 2);
+            await page.evaluate(() => document.getElementById('watch-skip-back').click());
+            await page.waitForFunction(() => !watch.video.seeking && watch.video.currentTime >= 6 && watch.video.currentTime < 8);
+            await tone(800);
+            assert.equal(requests.length, count);
+            assert.equal(await page.evaluate(() => watch.currentSessionId), before);
+            // Holding a real slider drag across the three-second overlay timer
+            // must not commit the seek or pause the movie before release.
+            const slider = page.locator('#watch-progress');
+            await page.mouse.move(300, 240);
+            const box = await slider.boundingBox();
+            const thumb = value => box.x + 8 + (box.width - 16) * value / 100;
+            const y = box.y + box.height / 2;
+            const duration = await page.evaluate(() => watch.getPlaybackDuration());
+            await page.mouse.move(thumb(Number(await slider.inputValue())), y);
+            await page.mouse.down();
+            await page.mouse.move(thumb(100 * 3.5 / duration), y, { steps: 8 });
+            await page.waitForTimeout(3300);
+            assert.ok(await page.evaluate(() => watch.progressScrubbing &&
+                !watch.overlay.classList.contains('hidden') && !watch.video.paused));
+            assert.equal(requests.length, count);
+            await page.mouse.up();
+            await page.waitForFunction(() => !watch.progressScrubbing && !watch.video.paused &&
+                !watch.video.seeking && watch.video.currentTime >= 3.4 && watch.video.currentTime < 4.5,
+                null, { timeout: 4000 });
+            await tone(800);
+            assert.equal(requests.length, count);
+            assert.deepEqual(await page.evaluate(() => [...watch.video.textTracks]
+                .filter(track => track.mode === 'showing').map(track => track.label)), ['Brazilian']);
             // Explicitly reopen a session to check the selected language survives a seek.
             await page.evaluate(() => watch.replacePlaybackSession(1, watch.currentTranscodeOptions));
             await page.waitForFunction(id => watch.currentSessionId && watch.currentSessionId !== id &&
                 watch.video.readyState >= 2 && !watch.video.paused && watch.video.currentTime > 0.25, before);
+            // The skip button dismisses the options menu.
+            if (!await audio.isVisible()) await page.getByRole('button', { name: 'More options' }).click();
             assert.equal(await audio.inputValue(), '1');
             await tone(800);
             const lastSession = await page.evaluate(() => watch.currentSessionId);

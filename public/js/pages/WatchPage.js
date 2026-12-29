@@ -190,12 +190,27 @@ class WatchPage {
         });
 
         // Progress bar
+        // A held range input must stay visible until release. Hiding it can
+        // commit the seek early and turn pointerup into a click on the video.
+        const finishScrub = () => {
+            if (!this.progressScrubbing) return;
+            this.progressScrubbing = false;
+            this.startOverlayTimer();
+        };
+        this.progressSlider?.addEventListener('pointerdown', event => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            this.progressScrubbing = true;
+            this.showOverlay();
+        });
+        for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
+            this.progressSlider?.addEventListener(event, finishScrub);
+        }
         this.progressSlider?.addEventListener('input', e => {
             this.progressScrubbing = true;
             this.timeCurrent.textContent = this.formatTime(this.getPlaybackDuration() * Number(e.target.value) / 100);
         });
         this.progressSlider?.addEventListener('change', e => {
-            this.progressScrubbing = false;
+            finishScrub();
             this.seek(e.target.value);
         });
 
@@ -639,6 +654,17 @@ class WatchPage {
             { beforeRecovery: () => this.getCaptionTracks().prepareMediaRecovery() });
         this.getCaptionTracks().setTimeOffset(this.currentSessionId ? this.playbackTimeOffset : 0);
         this.getCaptionTracks().bindHls(hls, Hls.Events);
+        if (embeddedTrack !== null && Hls.Events.AUDIO_TRACK_SWITCHED && Hls.Events.BUFFER_FLUSHING) {
+            // On the first switch away from muxed audio, HLS.js can retain
+            // samples from the old language before and after the playhead.
+            // Flush only audio when the new rendition is ready to append.
+            hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_, data) => {
+                if (this.hls !== hls || this.playbackGeneration !== generation) return;
+                if (hls.audioTracks?.[data.id]?.url) {
+                    hls.trigger(Hls.Events.BUFFER_FLUSHING, { startOffset: 0, endOffset: Infinity, type: 'audio' });
+                }
+            });
+        }
         for (const event of [Hls.Events.AUDIO_TRACKS_UPDATED, Hls.Events.AUDIO_TRACK_SWITCHED]) {
             if (event) hls.on(event, () => { if (this.hls === hls) this.updateAudioMenu(); });
         }
@@ -806,23 +832,41 @@ class WatchPage {
         return relative + (this.currentSessionId ? this.playbackTimeOffset || 0 : 0);
     }
 
+    isFileRewindOrMultiAudio(target) {
+        const file = this.containerExtension === 'mkv' || /\.(?:mkv|mp4)(?:[?#]|$)/i.test(this.currentUrl);
+        return file && (target < this.getCurrentPlaybackTime() || this.audioProbeInfo?.audioTracks?.length > 1);
+    }
+
     async seekToContentTime(requestedTime) {
         if (!this.video || this.audioSwitching) return;
         const duration = this.getPlaybackDuration();
         if (!duration || !Number.isFinite(requestedTime)) return;
         const target = Math.max(0, Math.min(requestedTime, Math.max(0, duration - 0.25)));
         if (!this.currentSessionId) { this.video.currentTime = target; return; }
-        // Keep the provider connection and both audio tracks when the requested
-        // frame is already playable. Never bridge a gap between buffered ranges.
+        // Chrome briefly reports HAVE_METADATA during a seek. A second press
+        // may still land in buffered media belonging to this same session.
         const relative = target - this.playbackTimeOffset;
-        const ranges = this.video.buffered;
-        if (this.hls && this.currentTranscodeOptions?.dualAudio && !Number.isFinite(this.pendingSeekProgress) &&
-            this.video.readyState >= 2 && !this.video.error) {
+        const video = this.video, ranges = video.buffered;
+        const tracks = this.currentTranscodeOptions;
+        const file = this.isFileRewindOrMultiAudio(target);
+        if (this.hls && (tracks?.dualAudio || tracks?.audioTrack != null || file) && !Number.isFinite(this.pendingSeekProgress) &&
+            !video.error && (video.readyState >= 2 || (video.readyState === 1 && video.seeking))) {
             for (let i = 0; i < (ranges?.length || 0); i++) {
-                if (relative >= ranges.start(i) && relative < ranges.end(i) - 0.25) {
-                    this.video.currentTime = relative;
+                const start = ranges.start(i);
+                const atStart = i === 0 && relative === 0 && start < 0.1;
+                if ((relative >= start || atStart) && relative < ranges.end(i) - 0.25) {
+                    video.currentTime = Math.max(relative, start);
                     return;
                 }
+            }
+            // Changing language can flush earlier audio while the local HLS
+            // playlist still holds the segments. Let HLS reload those in place.
+            if (this.currentTranscodeOptions?.dualAudio && ranges?.length && relative >= 0 &&
+                relative < video.currentTime && video.currentTime - relative <= 31 &&
+                this.hls.levels?.[this.hls.loadLevel]?.details?.fragments?.some(f =>
+                    !f.gap && (relative >= f.start || (relative === 0 && f.start < 0.1)) && relative < f.start + f.duration)) {
+                video.currentTime = relative;
+                return;
             }
         }
         // The first replacement pauses the element while the new session is negotiated.
@@ -833,6 +877,7 @@ class WatchPage {
     async replacePlaybackSession(target, options, { autoplay = true, restoreOptions = null, extended = false } = {}) {
         const generation = this.playbackGeneration;
         const keepDirect = restoreOptions && !this.currentSessionId && !this.hls;
+        const file = this.isFileRewindOrMultiAudio(target);
         const attempt = this.pendingReplacement = { autoplay };
         this.pendingSeekProgress = target;
         this.updateAudioMenu();
@@ -843,7 +888,7 @@ class WatchPage {
         this.showLoading();
         // A copied stream may only be decodable at the next keyframe. Start
         // one segment earlier, then allow one wider window for long GOPs.
-        const copyAudio = options.videoMode === 'copy' && (extended || restoreOptions || options.audioTrack != null);
+        const copyAudio = options.videoMode === 'copy' && (extended || restoreOptions || options.audioTrack != null || file);
         const startPosition = copyAudio ? Math.min(extended ? 24 : 4, target) : 0;
         const seekOffset = target - startPosition;
         const playReplacement = (url, selected, fallback = null) => {
@@ -1280,6 +1325,7 @@ class WatchPage {
     }
 
     hideOverlay() {
+        if (this.progressScrubbing) return;
         if (this.overflowMenu && !this.overflowMenu.classList.contains('hidden')) return;
         if (!this.video?.paused) {
             this.overlay?.classList.add('hidden');
